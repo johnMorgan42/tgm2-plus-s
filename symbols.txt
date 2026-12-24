@@ -1,0 +1,14 @@
+# original address   name
+06000000 game_main
+0602ad12 irq_vblank
+0602ad0e irq_ignore
+060775a8 boot_results
+# '=' line: code that uses this address goes through its own symbol, so that a layout can point it elsewhere (see src/fixes.s)
+=3b340 fix_effect_colours
+# '@' line: on the Saturn this routine is replaced by the C routine of that name (src/game.c)
+@06026870 bg_map_page
+# settings memory (EEPROM): first 20 bytes to and from the game's copy, then any range
+@0602f8bc nv_read_settings
+@0602fbee nv_write_settings
+@0602ff0c nv_read
+@060300c4 nv_write

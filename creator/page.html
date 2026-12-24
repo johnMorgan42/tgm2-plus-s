@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetris The Absolute The Grandmaster 2+ S: disc creator</title>
+<style>
+:root { color-scheme: light dark; --bg: #f4f5f7; --card: #fff; --ink: #1c2430; --soft: #566172; --line: #cdd3dc; --go: #1f5fbf; --bad: #b3261e; --good: #1c7a43; }
+@media (prefers-color-scheme: dark) { :root { --bg: #14181f; --card: #1e242e; --ink: #e9edf3; --soft: #a5b0c0; --line: #3a4453; --go: #7fb0ff; --bad: #ff9a92; --good: #7fdba4; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.55 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 40px 20px 60px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 10px; }
+h2 { font-size: 19px; margin: 0 0 4px; }
+p { margin: 0 0 12px; }
+.soft { color: var(--soft); font-size: 15px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin: 16px 0; }
+.pick { border: 2px dashed var(--line); border-radius: 8px; padding: 14px; }
+.pick.over { border-color: var(--go); }
+.pick input { font: inherit; width: 100%; color: inherit; }
+button, .save { display: inline-block; font: inherit; font-weight: 600; padding: 12px 24px; border-radius: 8px; border: 0; background: var(--go); color: var(--card); cursor: pointer; text-decoration: none; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 3px; }
+progress { width: 100%; height: 16px; accent-color: var(--go); margin: 14px 0 4px; }
+[hidden] { display: none; }
+#say { min-height: 1.5em; margin: 12px 0; }
+.bad { color: var(--bad); font-weight: 600; } .good { color: var(--good); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+<h1>Tetris The Absolute The Grandmaster 2+ S</h1>
+<p>Turn your own copy of the arcade game Tetris: The Absolute - The Grand Master 2 Plus into a disc image for the Sega Saturn, with all its modes, music, backgrounds and two-player games, plus saved rankings and a pause button.</p>
+<p class="soft">Everything happens on this computer. Your files are not uploaded, and this page works without the internet. It contains no pictures, music or program code from the arcade game, and no Sega code.</p>
+
+<section>
+<h2 id="h1">1. The arcade game's ROM set</h2>
+<p class="soft">The file tgm2p.zip, as the MAME emulator uses it. Leave it zipped. If your collection keeps the pictures and sound in tgm2.zip, choose both files together.</p>
+<div class="pick"><input type="file" id="rom" accept=".zip" multiple aria-labelledby="h1"></div>
+</section>
+
+<section>
+<h2 id="h2">2. Any Saturn game disc image you own</h2>
+<p class="soft">Every Saturn disc starts with a small piece of Sega's code that the console checks for. It belongs to Sega, so it isn't included here. This page copies those 3,328 bytes from your disc and uses nothing else from it. Choose track 1, as a .bin or .iso file.</p>
+<div class="pick"><input type="file" id="disc" accept=".bin,.iso,.img" multiple aria-labelledby="h2"></div>
+</section>
+
+<section>
+<h2>3. Create the disc</h2>
+<p class="soft">This takes about a minute on most computers. The result is an 18 MB zip.</p>
+<button id="go" disabled>Create the disc</button>
+<progress id="bar" max="1" value="0" aria-label="Progress" hidden></progress>
+<p id="say" role="status" aria-live="polite"></p>
+<a class="save" id="save" hidden>Save the Saturn disc</a>
+</section>
+
+<p class="soft">This is an unofficial fan project. It is not connected with or endorsed by the owners of Tetris, Arika, Psikyo or Sega. The disc image you make contains their work, so it is for your own use: please don't share it. Whether you may copy a game you own depends on where you live.</p>
+</main>
+<script id="worker" type="text/plain">
+@CODE@
+const KIT = @KIT@;
+const NAME = 'Tetris The Absolute The Grandmaster 2+ S';
+onmessage = async ({ data }) => {
+  const open = f => ({ name: f.name, size: f.size, read: async (at, n) => { try { return new Uint8Array(await f.slice(at, at + n).arrayBuffer()); } catch { throw new Problem(`The browser could not read ${f.name}. If it is on a network or cloud drive, copy it to this computer first.`); } } });
+  try {
+    const { image, crc } = await createDisc(data.rom.map(open), data.disc.map(open), KIT, (value, text) => postMessage({ value, text }));
+    postMessage({ value: .97, text: 'Packing the zip' });
+    const cue = ascii(`FILE "${NAME}.bin" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n`);
+    postMessage({ zip: await zip([[NAME + '.bin', image], [NAME + '.cue', cue]]), name: NAME + '.zip', same: crc === KIT.crc });
+  } catch (x) { postMessage({ error: x instanceof Problem ? x.message : 'Something went wrong: ' + x.message }); }
+};
+</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id), say = (t, c = '') => { $('say').textContent = t; $('say').className = c; };
+let link = null, busy = false;
+const ready = () => { $('go').disabled = busy || !($('rom').files.length && $('disc').files.length); };
+for (const id of ['rom', 'disc']) {
+  const box = $(id).parentElement; $(id).addEventListener('change', () => { if (!busy) say(''); $('save').hidden = true; ready(); });
+  for (const k of ['dragover', 'dragleave', 'drop']) box.addEventListener(k, e => { e.preventDefault(); box.classList.toggle('over', k === 'dragover'); if (k === 'drop' && e.dataTransfer.files.length) { $(id).files = e.dataTransfer.files; $(id).dispatchEvent(new Event('change')); } });
+}
+$('go').addEventListener('click', () => {
+  const rom = [...$('rom').files], disc = [...$('disc').files];
+  if (disc.every(f => /\.cue$/i.test(f.name))) return say('That is a .cue file. Please choose the large .bin file that goes with it.', 'bad');
+  if (disc.every(f => /\.(chd|zip|7z|rar)$/i.test(f.name))) return say('That Saturn disc image is compressed. Please unpack it and choose the .bin or .iso file for track 1.', 'bad');
+  if (link) URL.revokeObjectURL(link); link = null; busy = true; ready(); $('save').hidden = true; $('bar').hidden = false; $('bar').value = 0; say('Checking your files');
+  const w = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' })));
+  const stop = () => { w.terminate(); busy = false; $('bar').hidden = true; ready(); };
+  w.onerror = () => { stop(); say('This browser could not run the disc creator. Please try a current version of Edge, Chrome, Firefox or Safari.', 'bad'); };
+  w.onmessage = ({ data: m }) => {
+    if (m.error) { stop(); say(m.error, 'bad'); }
+    else if (m.zip) {
+      stop(); link = URL.createObjectURL(m.zip); $('save').href = link; $('save').download = m.name; $('save').hidden = false; $('save').focus();
+      if (m.same) say('Done. The result matches the tested disc exactly. Save it, then unzip it and keep the .bin and .cue together.', 'good');
+      else say('Finished, but the result is different from the tested disc, so it may not work properly. A different browser may help. You can still save it.', 'bad');
+    } else { $('bar').value = m.value; say(m.text); }
+  };
+  w.postMessage({ rom, disc });
+});
+</script>
+</body>
+</html>

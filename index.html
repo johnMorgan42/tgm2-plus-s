@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetris The Absolute The Grandmaster 2+ S: disc creator</title>
+<style>
+:root { color-scheme: light dark; --bg: #f4f5f7; --card: #fff; --ink: #1c2430; --soft: #566172; --line: #cdd3dc; --go: #1f5fbf; --bad: #b3261e; --good: #1c7a43; }
+@media (prefers-color-scheme: dark) { :root { --bg: #14181f; --card: #1e242e; --ink: #e9edf3; --soft: #a5b0c0; --line: #3a4453; --go: #7fb0ff; --bad: #ff9a92; --good: #7fdba4; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.55 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 40px 20px 60px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 10px; }
+h2 { font-size: 19px; margin: 0 0 4px; }
+p { margin: 0 0 12px; }
+.soft { color: var(--soft); font-size: 15px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin: 16px 0; }
+.pick { border: 2px dashed var(--line); border-radius: 8px; padding: 14px; }
+.pick.over { border-color: var(--go); }
+.pick input { font: inherit; width: 100%; color: inherit; }
+button, .save { display: inline-block; font: inherit; font-weight: 600; padding: 12px 24px; border-radius: 8px; border: 0; background: var(--go); color: var(--card); cursor: pointer; text-decoration: none; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 3px; }
+progress { width: 100%; height: 16px; accent-color: var(--go); margin: 14px 0 4px; }
+[hidden] { display: none; }
+#say { min-height: 1.5em; margin: 12px 0; }
+.bad { color: var(--bad); font-weight: 600; } .good { color: var(--good); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+<h1>Tetris The Absolute The Grandmaster 2+ S</h1>
+<p>Turn your own copy of the arcade game Tetris: The Absolute - The Grand Master 2 Plus into a disc image for the Sega Saturn, with all its modes, music, backgrounds and two-player games, plus saved rankings and a pause button.</p>
+<p class="soft">Everything happens on this computer. Your files are not uploaded, and this page works without the internet. It contains no pictures, music or program code from the arcade game, and no Sega code.</p>
+
+<section>
+<h2 id="h1">1. The arcade game's ROM set</h2>
+<p class="soft">The file tgm2p.zip, as the MAME emulator uses it. Leave it zipped. If your collection keeps the pictures and sound in tgm2.zip, choose both files together.</p>
+<div class="pick"><input type="file" id="rom" accept=".zip" multiple aria-labelledby="h1"></div>
+</section>
+
+<section>
+<h2 id="h2">2. Any Saturn game disc image you own</h2>
+<p class="soft">Every Saturn disc starts with a small piece of Sega's code that the console checks for. It belongs to Sega, so it isn't included here. This page copies those 3,328 bytes from your disc and uses nothing else from it. Choose track 1, as a .bin or .iso file.</p>
+<div class="pick"><input type="file" id="disc" accept=".bin,.iso,.img" multiple aria-labelledby="h2"></div>
+</section>
+
+<section>
+<h2>3. Create the disc</h2>
+<p class="soft">This takes about a minute on most computers. The result is an 18 MB zip.</p>
+<button id="go" disabled>Create the disc</button>
+<progress id="bar" max="1" value="0" aria-label="Progress" hidden></progress>
+<p id="say" role="status" aria-live="polite"></p>
+<a class="save" id="save" hidden>Save the Saturn disc</a>
+</section>
+
+<p class="soft">This is an unofficial fan project. It is not connected with or endorsed by the owners of Tetris, Arika, Psikyo or Sega. The disc image you make contains their work, so it is for your own use: please don't share it. Whether you may copy a game you own depends on where you live.</p>
+</main>
+<script id="worker" type="text/plain">
+'use strict';
+/* Finds the arcade game's chips in the files the user gave, by checksum, so names and folders do not matter. */
+class Problem extends Error {}
+const CRC = new Uint32Array(256);
+for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); CRC[i] = c; }
+function crc32(b, c = 0) { c = ~c; for (let i = 0; i < b.length; i++) c = c >>> 8 ^ CRC[(c ^ b[i]) & 255]; return ~c >>> 0; }
+
+/* graphics chips come in pairs, each pair giving 4 MB from this address on */
+const GFX_AT = 0xC00000, GFX_END = 0x2C00000;
+const GFX = [0xd77cff9c, 0xf012b583, 0x078cafc3, 0x1f91446b, 0x40fbd259, 0x186c935f, 0xc17dc48a, 0xe4dba5da,
+             0xdab1b2c5, 0xaae696b3, 0xe953ace1, 0x9da3b976, 0x233087fe, 0x9da831c7, 0x303a5240, 0x2240ebf6];
+const PROG_LOW = 0x7599fb19, PROG_HIGH = 0x38bc626c, SOUND = 0x9155eca6, SETTINGS = 0xb2328b40;
+
+async function inflate(b) {
+  const s = new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+/* file = { name, size, read(from, length) }; returns [{ crc, get }] */
+async function entries(file) {
+  const head = await file.read(0, 4);
+  if (head[0] === 0x37 && head[1] === 0x7A) throw new Problem(`${file.name} is a .7z file. Please unpack it, pack it again as a .zip, and choose that.`);
+  if (head[0] !== 0x50 || head[1] !== 0x4B) {                   // not a zip: perhaps one chip on its own
+    if (file.size > 1 << 23) return [];
+    const b = await file.read(0, file.size); return [{ crc: crc32(b), get: async () => b }];
+  }
+  const tail = await file.read(Math.max(0, file.size - 65557), 65557), v = new DataView(tail.buffer, tail.byteOffset, tail.length);
+  let e = tail.length - 22; while (e >= 0 && v.getUint32(e, true) !== 0x06054B50) e--;
+  if (e < 0) throw new Problem(`${file.name} is damaged or incomplete.`);
+  const n = v.getUint16(e + 10, true), dir = await file.read(v.getUint32(e + 16, true), v.getUint32(e + 12, true));
+  const d = new DataView(dir.buffer, dir.byteOffset, dir.length), out = [];
+  for (let i = 0, p = 0; i < n && p + 46 <= dir.length && d.getUint32(p, true) === 0x02014B50; i++) {
+    const how = d.getUint16(p + 10, true), crc = d.getUint32(p + 16, true), packed = d.getUint32(p + 20, true), at = d.getUint32(p + 42, true);
+    out.push({ crc, get: async () => {
+      const h = await file.read(at, 30), b = await file.read(at + 30 + (h[26] | h[27] << 8) + (h[28] | h[29] << 8), packed);
+      let r; try { r = how === 8 ? await inflate(b) : how === 0 ? b : null; } catch { r = null; }
+      if (!r || crc32(r) !== crc) throw new Problem(`${file.name} is damaged, or packed in a way this page cannot read.`);
+      return r;
+    } });
+    p += 46 + d.getUint16(p + 28, true) + d.getUint16(p + 30, true) + d.getUint16(p + 32, true);
+  }
+  return out;
+}
+
+async function readRoms(files) {
+  const have = new Map(); for (const f of files) for (const e of await entries(f)) have.set(e.crc, e);
+  const lack = c => !have.has(c), get = c => have.get(c).get();
+  if (lack(PROG_LOW) || lack(PROG_HIGH)) throw new Problem('This is not the right game. It must be "Tetris: The Absolute - The Grand Master 2 Plus", the set called tgm2p.');
+  if (GFX.some(lack) || lack(SOUND)) throw new Problem('That file has the program but not all of the pictures and sound. Some collections keep those in tgm2.zip: choose tgm2p.zip and tgm2.zip together.');
+  if (lack(SETTINGS)) throw new Problem('tgm2p.default.nv is missing from that file, so it comes from an older collection. A newer tgm2p.zip has it.');
+  /* the chips hold 16-bit words, low byte first; two chips side by side make 32 bits */
+  const h = await get(PROG_HIGH), l = await get(PROG_LOW), prog = new Uint8Array(0x100000);
+  for (let i = 0, o = 0; i < h.length; i += 2, o += 4) { prog[o] = h[i + 1]; prog[o + 1] = h[i]; prog[o + 2] = l[i + 1]; prog[o + 3] = l[i]; }
+  const gfx = new Uint8Array(GFX_END), g = new Uint16Array(gfx.buffer);
+  for (let k = 0; k < 16; k++) {
+    const b = await get(GFX[k]), c = new Uint16Array(b.buffer, b.byteOffset, b.length / 2);
+    for (let i = 0, o = (GFX_AT + (k >> 1) * 0x400000) / 2 + (k & 1); i < c.length; i++, o += 2) g[o] = c[i];
+  }
+  return { prog, gfx, sound: await get(SOUND), settings: await get(SETTINGS) };
+}
+
+/* big-endian helpers */
+const get16 = (b, a) => b[a] << 8 | b[a + 1], get32 = (b, a) => (b[a] << 24 | b[a + 1] << 16 | b[a + 2] << 8 | b[a + 3]) >>> 0;
+const put16 = (b, a, v) => { b[a] = v >> 8; b[a + 1] = v; }, put32 = (b, a, v) => { b[a] = v >>> 24; b[a + 1] = v >>> 16; b[a + 2] = v >>> 8; b[a + 3] = v; };
+const ascii = s => Uint8Array.from(s, c => c.charCodeAt(0));
+function join(parts) { const o = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { o.set(p, at); at += p.length; } return o; }
+
+/* Makes the Saturn program out of the arcade one, following kit.json (see tools/makekit.py): the game's parts are copied to
+   their new places, addresses that point to them are corrected, and this project's own code is added. */
+function makeProgram({ prog }, kit) {
+  const un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)), files = kit.sizes.map(n => new Uint8Array(n));
+  for (const [f, to, from, n] of kit.copy) files[f].set(prog.subarray(from, from + n), to);
+  for (const [distance, list] of kit.moved) {
+    let at = 0, n = 0, shift = 0;
+    for (const b of un(list)) {
+      n |= (b & 127) << shift; shift += 7; if (b & 128) continue;
+      at += 2 * n; n = shift = 0; const f = at < kit.sizes[0] ? 0 : 1, p = at - f * kit.sizes[0]; put32(files[f], p, get32(files[f], p) + distance);
+    }
+  }
+  for (const [f, at, bytes] of kit.own) files[f].set(un(bytes), at);
+  return { 'MAIN.BIN': files[0], 'GAME.BIN': files[1] };
+}
+
+/* Converts the game's sprites into the Saturn's sprite files.
+
+   Every shape the game can draw is in a table of 12-byte records in the program ROM. Each one becomes a plain VDP1
+   picture: cropped, packed, and in one piece instead of 16x16 tiles.
+
+   SPR.BIN and ITEM.BIN (big-endian)
+     u32 'SPR1', u32 sprites, u32 pieces, u32 offset of packed data
+     sprites x 8 bytes, sorted by tile: u32 tile, u16 first piece, u8 pieces, u8 kind
+        kind 0: 16 colours; 1: 256 colours; 2: see-through black strip; 3: full-screen picture (first = picture << 8 | frame,
+        pieces = 0), drawn by the background code; 4: like 0, but one solid colour (the packed data is that colour)
+     pieces x 12 bytes: u8 x, y, width / 8, height; u32 data offset; u16 unpacked size / 8; u16 0 (used at run time)
+     packed data: 0LLLLLLL then L+1 literal bytes, or 1MMMMMMM D: copy M+3 bytes from D+1 bytes back */
+/* pictures the arcade draws as full-screen sprites but the Saturn as a background: number, first tile, frames, palette */
+const PICTURES = [[11, 0xE652, 16, 0x67D90], [12, 0xF912, 1, 0x681D0], [13, 0xFAF3, 1, 0x68590]];
+const TABLE = [0xA5D08, 0xAAF60];
+/* animations of the item battle are too big for work RAM, so they are in a file for the cartridge, except one that normal mode uses too */
+const isItem = t => t >= 0x19D00 && t < 0x1C900 && !(t >= 0x1AD7C && t < 0x1AE50);
+const STRIPS = [0xFACA, 0xFAD6];                                 // black with a different see-through level per column
+const LEVELS = [32, 29, 25, 21, 17, 13, 9, 6];                   // share of background (of 32) for strip colours 0-7; src/sprites.c sets the same
+const PATTERN = [[1, 9, 3, 11], [13, 5, 15, 7], [4, 12, 2, 10], [16, 8, 14, 6]];
+
+function shapes(prog) {
+  const s = new Map();
+  for (let a = TABLE[0]; a + 12 <= TABLE[1]; a += 12) { const size = get32(prog, a + 4), x = get32(prog, a + 8); s.set(x & 0x7FFFF, [x & 0x7FFFF, (size >> 8 & 15) + 1, (size >> 24 & 15) + 1, x >> 23 & 1]); }
+  return [...s.values()].sort((a, b) => a[0] - b[0]);
+}
+function picture(gfx, [t, w, h, deep]) {
+  const W = w * 16, H = h * 16, d = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const n = (t + (y >> 4) * w + (x >> 4)) * 256 + (y & 15) * 16 + (x & 15);
+    if (deep) d[y * W + x] = gfx[n];
+    else { const b = gfx[t * 128 + (n - t * 256 >> 1)]; d[y * W + x] = x & 1 ? b & 15 : b >> 4; }
+  }
+  return { w: W, h: H, d };
+}
+/* is anything drawn in this rectangle? */
+function used(a, x0, y0, x1, y1) { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (a.d[y * a.w + x]) return true; return false; }
+/* the used part of a rectangle, widened to a multiple of 8 dots */
+function cut(a, x0, y0, x1, y1) {
+  if (!used(a, x0, y0, x1, y1)) return null;
+  while (!used(a, x0, y0, x1, y0 + 1)) y0++; while (!used(a, x0, y1 - 1, x1, y1)) y1--;
+  while (!used(a, x0, y0, x0 + 1, y1)) x0++; while (!used(a, x1 - 1, y0, x1, y1)) x1--;
+  const real = x1 - x0, w = real + 7 & ~7, h = y1 - y0, d = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) d.set(a.d.subarray((y0 + y) * a.w + x0, (y0 + y) * a.w + x1), y * w);
+  return { x: x0, y: y0, w, h, d, real };
+}
+/* a frame with an empty middle becomes four bars */
+function split(a) {
+  const W = a.w, H = a.h, cy = H >> 1, cx = W >> 1; let l = cx, r = cx, t = cy, b = cy;
+  while (l > 0 && !a.d[cy * W + l - 1]) l--; while (r < W && !a.d[cy * W + r]) r++;
+  while (t > 0 && !a.d[(t - 1) * W + cx]) t--; while (b < H && !a.d[b * W + cx]) b++;
+  while (used(a, l, t, r, b)) {                                  // corners can reach further in
+    t += used(a, l, t, r, t + 1); b -= used(a, l, b - 1, r, b);
+    l += used(a, l, t, l + 1, b); r -= used(a, r - 1, t, r, b);
+  }
+  if ((b - t) * (r - l) * 2 < H * W) return [cut(a, 0, 0, W, H)];
+  return [cut(a, 0, 0, W, t), cut(a, 0, t, l, b), cut(a, r, t, W, b), cut(a, 0, b, W, H)];
+}
+/* per-column transparency as seven levels, mixed in a fine pattern */
+function strip(a) {
+  const o = new Uint8Array(a.d.length);
+  for (let i = 0; i < o.length; i++) {
+    const v = a.d[i], six = Math.min(63, 255 - v), alpha = v >= 0xC0 ? six << 2 | six >> 4 : 0; if (!v || !alpha) continue;
+    const share = (256 - alpha) / 8; let k = 7; while (LEVELS[k] < share) k--;     // LEVELS[k] >= share > LEVELS[k + 1]
+    const y = i / a.w | 0, x = i % a.w; o[i] = k === 7 ? 7 : k + ((LEVELS[k] - share) / (LEVELS[k] - LEVELS[k + 1]) > PATTERN[y & 3][x & 3] / 17);
+  }
+  return { ...a, d: o };
+}
+/* Lengths to try for a copy of up to m bytes. The last of equally good ones wins, so the order matters to the bytes that
+   come out (not to the picture). This odd one gives the same file as the tested disc. */
+function tries(m) {
+  const slot = q => q === 3 && m > 4 && (m % 8 === 3 || m % 8 === 4) ? 0 : q % 8;
+  return [...new Set([m, Math.max(3, m - 1), 3])].sort((a, b) => slot(a) - slot(b));
+}
+function pack(d) {
+  const n = d.length, best = new Int32Array(n + 1), dist = new Uint16Array(n + 1);
+  for (let o = 1; o <= Math.min(256, n - 1); o++)
+    for (let i = n - 1, same = 0; i >= o; i--) { same = d[i] === d[i - o] ? same + 1 : 0; if (same > best[i]) { best[i] = same; dist[i] = o; } }
+  const cost = new Int32Array(n + 1), pick = new Uint8Array(n + 1), run = new Uint8Array(n + 1);
+  for (let i = n - 1; i >= 0; i--) {
+    let c, k = 0, r = run[i + 1]; if (r > 0 && r < 128) { c = cost[i + 1] + 1; r++; } else { c = cost[i + 1] + 2; r = 1; }
+    const m = Math.min(130, best[i]); if (m >= 3) for (const q of tries(m)) if (cost[i + q] + 2 <= c) { c = cost[i + q] + 2; k = q; r = 0; }
+    cost[i] = c; pick[i] = k; run[i] = r;
+  }
+  const o = []; for (let i = 0; i < n;) if (run[i]) { const l = run[i]; o.push(l - 1); for (let j = 0; j < l; j++) o.push(d[i + j]); i += l; } else { o.push(0x80 | pick[i] - 3, dist[i] - 1); i += pick[i]; }
+  return Uint8Array.from(o);
+}
+function unpack(z, n) {
+  const o = new Uint8Array(n); let i = 0, p = 0;
+  while (p < n) { const c = z[i++]; if (c < 128) { for (let k = 0; k <= c; k++) o[p++] = z[i++]; } else { const back = z[i++] + 1; for (let k = 0; k < (c & 127) + 3; k++, p++) o[p] = o[p - back]; } }
+  return o;
+}
+function convertShape(gfx, s) {
+  const a = picture(gfx, s); let kind, parts;
+  if (STRIPS.includes(s[0])) { kind = 2; parts = [cut(strip(a), 0, 0, a.w, a.h)]; }
+  else if (s[3]) { kind = 1; parts = split(a); }
+  else {
+    kind = 0; parts = [cut(a, 0, 0, a.w, a.h)]; const b = parts[0];
+    if (b && b.real >= 8) {                                      // one colour: keep the true width in the size field
+      let solid = true; for (let y = 0; y < b.h; y++) for (let x = 0; x < b.real; x++) solid &&= b.d[y * b.w + x] === b.d[0];
+      if (solid) return [4, [[b.x, b.y, b.real, b.h, b.d.slice(0, 1), 8]]];
+    }
+  }
+  return [kind, parts.filter(p => p).map(p => {
+    let raw = p.d; if (kind !== 1) { raw = new Uint8Array(p.d.length / 2); for (let i = 0; i < raw.length; i++) raw[i] = p.d[2 * i] << 4 | p.d[2 * i + 1]; }
+    if (raw.length & 7) raw = join([raw, new Uint8Array(-raw.length & 7)]);         // sizes are kept in units of 8 bytes
+    return [p.x, p.y, p.w / 8, p.h, pack(raw), raw.length];
+  })];
+}
+function spriteFile(gfx, todo, full) {
+  const rows = [...full].map(([t, v]) => [t, v, 0, 3]), pieces = [], data = [], seen = new Map(); let size = 0;
+  for (const s of todo) {
+    const [kind, parts] = convertShape(gfx, s); rows.push([s[0], pieces.length, parts.length, kind]);
+    for (const [x, y, w, h, z, n] of parts) {
+      const key = String.fromCharCode(...z.subarray(0, 60000)) + z.subarray(60000).join(); if (!seen.has(key)) { seen.set(key, size); data.push(z); size += z.length; }
+      pieces.push([x, y, w, h, seen.get(key), n / 8]);
+    }
+  }
+  rows.sort((a, b) => a[0] - b[0]);
+  const head = 16 + 8 * rows.length + 12 * pieces.length, o = new Uint8Array(head + size + 3 & ~3); let p = 16;
+  o.set(ascii('SPR1')); put32(o, 4, rows.length); put32(o, 8, pieces.length); put32(o, 12, head);
+  for (const [t, first, n, kind] of rows) { put32(o, p, t); put16(o, p + 4, first); o[p + 6] = n; o[p + 7] = kind; p += 8; }
+  for (const [x, y, w, h, at, n] of pieces) { o[p] = x; o[p + 1] = y; o[p + 2] = w; o[p + 3] = h; put32(o, p + 4, at); put16(o, p + 8, n); p += 12; }
+  for (const z of data) { o.set(z, p); p += z.length; }
+  return o;
+}
+/* returns { 'SPR.BIN', 'ITEM.BIN' } */
+function makeSprites({ prog, gfx }) {
+  const full = new Map(), all = shapes(prog);
+  for (const [n, t, count] of PICTURES) for (let k = 0; k < count; k++) { full.set(t + k * 300, n << 8 | k); full.set(t + k * 300 + 240, 0xFFFF); }
+  return { 'SPR.BIN': spriteFile(gfx, all.filter(s => !full.has(s[0]) && !isItem(s[0])), full), 'ITEM.BIN': spriteFile(gfx, all.filter(s => isItem(s[0])), new Map()) };
+}
+
+/* Converts the backgrounds and full-screen pictures into Saturn VDP2 data.
+
+   0-10 are the backgrounds. 11 is the title (16 frames), 12 the copyright screen and 13 the Arika logo: the arcade
+   draws those three as full-screen sprites, but here they are shown the same way as a background.
+
+   BGnn_16.BIN and BGnn_32.BIN (11-13: only _16), all values big-endian
+     0x0000  'TGBG', u32 frames, u32 persistent cells, u32 total cells,
+             u32 offset of cell data, u32 file size, u32 checksum, u32 largest upload
+     0x0020  frames x (u32 first transient cell, u32 transient cell count)
+     0x0200  64 palettes x 16 colours, Saturn BGR555
+     0x0A00  frames x 1200 u16: bits 0-13 cell, 14 horizontal flip, 15 vertical flip
+             cell < persistent: always in VRAM; otherwise transient number + persistent
+     then    one palette number (u8) per cell
+     then    cells, 32 bytes each: persistent first, then each frame's transients in a run
+   The checksum is the sum of all longwords from 0x20 to the end.
+
+   Only + - * / are used on fractions, because every browser gives exactly the same result for those. */
+const NPAL = 64, NCOL = 16, CELLS = 1200;                        // 40 x 30 cells on screen
+const VRAM_CELLS = 0x78000 / 32;                                 // VRAM the player gives to background cells
+const ROOM = { 16: 0x300000 - 0x25E000, 32: 0x142000 };          // memory for one background: BG_AT to BG_END and BG_ROOM in src/hw.h
+
+/* frames of 320 x 240 dots, and the address of their 256 colours */
+function framesOf({ prog, gfx }, i) {
+  const special = PICTURES.find(p => p[0] === i), out = [];
+  if (special) {
+    const [, t, n, pal] = special;                               // a 256 dots wide part, and a 64 dots wide one beside it
+    for (let k = 0; k < n; k++) {
+      const f = new Uint8Array(76800), left = t + k * 300, right = left + 240;
+      for (let y = 0; y < 240; y++) for (let x = 0; x < 320; x++) { const tx = x >> 4, ty = y >> 4; f[y * 320 + x] = gfx[(tx < 16 ? left + ty * 16 + tx : right + ty * 4 + tx - 16) * 256 + (y & 15) * 16 + (x & 15)]; }
+      out.push(f);
+    }
+    return { frames: out, pal };
+  }
+  const at = get32(prog, 0x68B58 + i * 4), head = get32(prog, at), wide = head & 0x100000, high = (head >>> 16 & 3) << 16;
+  for (let k = 0; k < 32; k++) {                                 // one big map, 4 frames across and 8 down, stored in columns
+    const f = new Uint8Array(76800), x0 = (k & 3) * 20, y0 = (k >> 2) * 15;
+    for (let ty = 0; ty < 15; ty++) for (let tx = 0; tx < 20; tx++) {
+      const n = (x0 + tx) * 120 + y0 + ty, tile = wide ? get32(prog, at + 8 + 4 * n) & 0x7FFFF : get16(prog, at + 8 + 2 * n) + high;
+      for (let y = 0; y < 16; y++) f.set(gfx.subarray(tile * 256 + y * 16, tile * 256 + y * 16 + 16), (ty * 16 + y) * 320 + tx * 16);
+    }
+    out.push(f);
+  }
+  return { frames: out, pal: 0x60110 + i * 0x400 };
+}
+
+const text = b => String.fromCharCode.apply(null, b);
+/* 64 palettes of 16 colours for cells = [{ n: different colours, c: colours, w: how many dots of each, use }], by clustering */
+function makePalettes(cells, rgb) {
+  let seed = 12345; const random = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296;
+  /* picks one of the numbers below n, more often where weight is high */
+  const choose = (n, weight) => { let s = 0; for (let i = 0; i < n; i++) s += weight(i); let r = random() * s; for (let i = 0; i < n; i++) if ((r -= weight(i)) < 0) return i; return n - 1; };
+  const D = new Float64Array(256 * NPAL), P = new Float64Array(NPAL * NCOL * 3);
+  const near2 = (k, c) => { let b = 1e9, at = 0; for (let j = 0, p = k * NCOL * 3; j < NCOL; j++, p += 3) { const x = rgb[3 * c] - P[p], y = rgb[3 * c + 1] - P[p + 1], z = rgb[3 * c + 2] - P[p + 2], d = x * x + y * y + z * z; if (d < b) { b = d; at = j; } } return [b, at]; };
+  const measure = k => { for (let c = 0; c < 256; c++) D[c * NPAL + k] = near2(k, c)[0]; };
+  const err = new Float64Array(NPAL), errors = cell => { err.fill(0); for (let i = 0; i < cell.n; i++) { const w = cell.w[i]; for (let k = 0, d = cell.c[i] * NPAL; k < NPAL; k++) err[k] += w * D[d + k]; } };
+  const assign = list => { for (const cell of list) { errors(cell); let b = 0; for (let k = 1; k < NPAL; k++) if (err[k] < err[b]) b = k; cell.k = b; cell.e = err[b]; } };
+  /* better colours for palette k, for the dots counted in h */
+  const improve = (k, h, rounds) => {
+    for (let r = 0; r < rounds; r++) {
+      const s = new Float64Array(NCOL * 4), bad = new Float64Array(256);
+      for (let c = 0; c < 256; c++) if (h[c]) { const [d, j] = near2(k, c); s[4 * j] += h[c]; for (let q = 0; q < 3; q++) s[4 * j + 1 + q] += h[c] * rgb[3 * c + q]; bad[c] = h[c] * d; }
+      for (let j = 0; j < NCOL; j++) {
+        const p = (k * NCOL + j) * 3; if (s[4 * j]) { for (let q = 0; q < 3; q++) P[p + q] = s[4 * j + 1 + q] / s[4 * j]; continue; }
+        let c = 0; for (let i = 1; i < 256; i++) if (bad[i] > bad[c]) c = i; if (bad[c]) for (let q = 0; q < 3; q++) P[p + q] = rgb[3 * c + q]; bad[c] = 0;      // unused: give it to the worst colour
+      }
+    }
+  };
+  const start = (k, h) => {                                      // first colours: far apart, but common ones first
+    const d = new Float64Array(256).fill(1e9);
+    for (let j = 0; j < NCOL; j++) {
+      const c = choose(256, i => h[i] * d[i]); for (let q = 0; q < 3; q++) P[(k * NCOL + j) * 3 + q] = rgb[3 * c + q];
+      for (let i = 0; i < 256; i++) { const x = rgb[3 * i] - rgb[3 * c], y = rgb[3 * i + 1] - rgb[3 * c + 1], z = rgb[3 * i + 2] - rgb[3 * c + 2]; d[i] = Math.min(d[i], x * x + y * y + z * z); }
+    }
+  };
+  const count = list => { const h = new Float64Array(NPAL * 256); for (const c of list) for (let i = 0; i < c.n; i++) h[c.k * 256 + c.c[i]] += c.w[i] * c.use; return h; };
+  /* start from cells with much the same colours on average */
+  const few = cells.length > 6000 ? Array.from({ length: 6000 }, (_, i) => cells[Math.floor((i + random()) * cells.length / 6000)]) : cells;
+  for (const c of few) { c.m = [0, 0, 0]; let v = 0; for (let i = 0; i < c.n; i++) for (let q = 0; q < 3; q++) { const x = rgb[3 * c.c[i] + q]; c.m[q] += c.w[i] * x / 64; v += c.w[i] * x * x / 64; } c.m.push(Math.sqrt(Math.max(0, v - c.m[0] * c.m[0] - c.m[1] * c.m[1] - c.m[2] * c.m[2]))); c.d = 1e9; }
+  for (let k = 0; k < NPAL; k++) { const m = few[choose(few.length, i => few[i].d * few[i].use)].m; for (const c of few) { let d = 0; for (let q = 0; q < 4; q++) d += (c.m[q] - m[q]) * (c.m[q] - m[q]); if (d < c.d) { c.d = d; c.k = k; } } }
+  let h = count(few); const all = count([]); for (let i = 0; i < h.length; i++) all[i % 256] += h[i];
+  for (let k = 0; k < NPAL; k++) { let g = h.subarray(k * 256, k * 256 + 256); if (!g.some(x => x)) g = all.subarray(0, 256); start(k, g); improve(k, g, 8); measure(k); }
+  for (let r = 0; r < 26; r++) {
+    const list = r < 22 ? few : cells; assign(list); h = count(list);
+    const worst = r < 18 ? [...list].sort((a, b) => b.e * b.use - a.e * a.use) : null; let next = 0;
+    for (let k = 0; k < NPAL; k++) {
+      const g = h.subarray(k * 256, k * 256 + 256);
+      if (g.some(x => x)) improve(k, g, 3); else if (worst) { const c = worst[next++ % worst.length]; for (let i = 0; i < c.n; i++) g[c.c[i]] += c.w[i]; start(k, g); improve(k, g, 8); }
+      measure(k);
+    }
+  }
+  const P5 = P.map(v => Math.max(0, Math.min(31, Math.round(v / 255 * 31))));      // what the Saturn can show
+  P.set(P5.map(v => v * 255 / 31)); const pick = new Uint8Array(256 * NPAL);
+  for (let k = 0; k < NPAL; k++) { measure(k); for (let c = 0; c < 256; c++) pick[c * NPAL + k] = near2(k, c)[1]; }
+  assign(cells); return { P5, pick };
+}
+
+/* returns { 'BGnn_16.BIN', 'BGnn_32.BIN' } */
+function makePicture(roms, number) {
+  const { frames, pal } = framesOf(roms, number), rgb = new Float64Array(768); for (let i = 0; i < 768; i++) rgb[i] = roms.prog[pal + (i / 3 | 0) * 4 + i % 3];
+  /* the different cells */
+  const seen = new Map(), cells = [], where = new Uint32Array(frames.length * CELLS), b = new Uint8Array(64);
+  frames.forEach((f, n) => { for (let i = 0; i < CELLS; i++) {
+    const at = (i / 40 | 0) * 2560 + i % 40 * 8; for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) b[y * 8 + x] = f[at + y * 320 + x];
+    const key = text(b); let id = seen.get(key);
+    if (id === undefined) { seen.set(key, id = cells.length); const c = [], w = []; for (const v of b) { const q = c.indexOf(v); if (q < 0) { c.push(v); w.push(1); } else w[q]++; } cells.push({ n: c.length, c, w, use: 0, dots: b.slice() }); }
+    cells[id].use++; where[n * CELLS + i] = id;
+  } });
+  const { P5, pick } = makePalettes(cells, rgb);
+  /* merge cells that are now equal, also when mirrored */
+  const final = new Map(), out = [];
+  for (const c of cells) {
+    const d = c.dots.map(v => pick[v * NPAL + c.k]), four = [0, 7, 56, 63].map(m => text(d.map((_, i) => d[i ^ m]))); let f = 0;
+    for (let i = 1; i < 4; i++) if (four[i] < four[f]) f = i;
+    const key = four[f] + String.fromCharCode(c.k); if (!final.has(key)) { final.set(key, out.length); out.push({ k: c.k, dots: d.map((_, i) => d[i ^ [0, 7, 56, 63][f]]) }); }
+    c.id = final.get(key); c.flip = f;
+  }
+  const name = n => `BG${String(number).padStart(2, '0')}_${n}.BIN`, made = {};
+  const every = step => frames.map((_, i) => i).filter(i => i % step === 0).map(n => Array.from({ length: CELLS }, (_, i) => cells[where[n * CELLS + i]]));
+  made[name(16)] = pictureFile(every(frames.length === 32 ? 2 : 1), out, P5); if (frames.length === 32) made[name(32)] = pictureFile(every(1), out, P5);
+  for (const n of [16, 32]) if (made[name(n)]?.length > ROOM[n]) throw new Error(name(n) + ' is too big');
+  return made;
+}
+function pictureFile(maps, cells, P5) {
+  const n = maps.length, use = maps.map(m => [...new Set(m.map(c => c.id))].sort((a, b) => a - b)), count = new Uint8Array(cells.length); for (const u of use) for (const i of u) count[i]++;
+  let least = Math.min(2, n), kept, most;                        // cells in at least this many frames stay in VRAM
+  for (;; least++) { kept = 0; for (const c of count) kept += c >= least; most = Math.max(...use.map(u => u.filter(i => count[i] < least).length)); if (kept + 2 * most <= VRAM_CELLS) break; }     // too many: repeat the least shared ones
+  const num = new Int32Array(cells.length), order = []; count.forEach((c, i) => { if (c >= least) { num[i] = order.length; order.push(i); } });
+  const table = [], words = new Uint8Array(n * CELLS * 2); let first = 0;
+  maps.forEach((m, f) => { const own = use[f].filter(i => count[i] < least); own.forEach((i, k) => { num[i] = kept + k; order.push(i); }); table.push([first, own.length]); first += own.length; m.forEach((c, i) => put16(words, (f * CELLS + i) * 2, num[c.id] | c.flip << 14)); });
+  const at = 0xA00 + words.length + order.length + 31 & ~31, o = new Uint8Array(at + order.length * 32);
+  o.set(ascii('TGBG')); [n, kept, order.length, at, o.length, 0, most].forEach((v, i) => put32(o, 4 + 4 * i, v)); table.forEach(([a, c], i) => { put32(o, 0x20 + 8 * i, a); put32(o, 0x24 + 8 * i, c); });
+  for (let i = 0; i < NPAL * NCOL; i++) put16(o, 0x200 + 2 * i, 0x8000 | P5[3 * i + 2] << 10 | P5[3 * i + 1] << 5 | P5[3 * i]);
+  o.set(words, 0xA00); order.forEach((id, i) => { const { k, dots } = cells[id]; o[0xA00 + words.length + i] = k; for (let j = 0; j < 32; j++) o[at + i * 32 + j] = dots[2 * j] << 4 | dots[2 * j + 1]; });
+  let sum = 0; for (let i = 0x20; i < o.length; i += 4) sum = sum + get32(o, i) >>> 0; put32(o, 0x18, sum); return o;
+}
+
+/* Sound samples for the Saturn.
+
+   The arcade's OPL4 plays samples out of a 4 MB ROM; the Saturn has 512 KB of sound memory. So that is divided into
+     resident  short effects, always there (SND.BIN)
+     rings     four buffers in which src/sound.c unpacks the longer effects while they play
+     song      the samples of the current song (MUS0.BIN - MUS7.BIN), read from the disc when the song starts
+   The longer effects are 4-bit IMA ADPCM, high half of a byte first, step index 0 at the start. They wait in three gaps in
+   high work RAM (FXA.BIN - FXC.BIN; the last one ends at FXC_END, so its start depends on its size).
+
+   SNDDIR.BIN: ten sets (resident, packed, song 0-7), each a u32 count then room for 21 entries of 12 bytes:
+     u8 wave number, u8 flags (1: 8-bit samples), u16 length, u16 loop start, u16 rate (0x4000: unchanged on an OPL4 at its usual clock),
+     u32 address in sound memory. For the packed ones: in high work RAM, and the first sample instead of a loop start
+
+   Only + - * / are used on fractions, because every browser gives exactly the same result for those. */
+const CLOCK = 57.272727 / 2 / 33.8688;                           // the board runs its OPL4 slower than usual: 37,287 samples a second, not 44,100
+const RINGS = 4, STRIDE = 8192 + 4, RING_AT = 0x80000 - RINGS * STRIDE;               // src/sound.c
+const RESIDENT = [0, 2, 3, 4, 5, 6, 7, 8, 12, 13, 16, 18, 20, 25, 27, 29, 30, 32, 33, 34];     // effects that often sound during play, all short
+const GAPS = [[0x060B2000, 0x060CC000], [0x060E6000, 0x06100000], [0x06054000, 0x0605B000]];   // src/hw.h
+const NSFX = 41, NSONG = 8;
+
+const near = v => { const f = Math.floor(v), d = v - f; return d > .5 || (d === .5 && f % 2) ? f + 1 : f; };     // halves go to the even number
+/* cosine and sine of 2 pi a / n for whole a and n, from their series */
+function turn(a, n) {
+  a %= n; const q = Math.floor(4 * a / n), x = (4 * a - q * n) / n * 1.5707963267948966, y = x * x; let c = 1, s = 1;
+  for (let k = 20; k > 0; k -= 2) { c = 1 - c * y / (k * (k - 1)); s = 1 - s * y / (k * (k + 1)); }
+  s *= x; return [[c, s], [-s, c], [-c, -s], [s, -c]][q];
+}
+function fft(re, im) {                                           // length: a power of two
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
+  const t = twiddles(n);
+  for (let len = 2; len <= n; len *= 2) for (let k = 0, h = len / 2, step = n / len; k < h; k++) {
+    const c = t.c[k * step], s = -t.s[k * step];
+    for (let i = k; i < n; i += len) { const j = i + h, x = re[j] * c - im[j] * s, y = re[j] * s + im[j] * c; re[j] = re[i] - x; im[j] = im[i] - y; re[i] += x; im[i] += y; }
+  }
+}
+const kept = new Map();
+function twiddles(n) {
+  let t = kept.get(n); if (t) return t; t = { c: new Float64Array(n / 2), s: new Float64Array(n / 2) };
+  for (let k = 0; k < n / 2; k++) [t.c[k], t.s[k]] = turn(k, n); kept.set(n, t); return t;
+}
+/* Fourier transform of any length (Bluestein): sum of (re + i im)[j] e^(-2 pi i j k / n) */
+function dft(re, im) {
+  const n = re.length; let m = 1; while (m < 2 * n) m *= 2;
+  const wr = new Float64Array(n), wi = new Float64Array(n), ar = new Float64Array(m), ai = new Float64Array(m), br = new Float64Array(m), bi = new Float64Array(m);
+  for (let k = 0; k < n; k++) { [wr[k], wi[k]] = turn(k * k % (2 * n), 2 * n); ar[k] = re[k] * wr[k] + im[k] * wi[k]; ai[k] = im[k] * wr[k] - re[k] * wi[k]; br[k] = wr[k]; bi[k] = wi[k]; if (k) { br[m - k] = wr[k]; bi[m - k] = wi[k]; } }
+  fft(ar, ai); fft(br, bi);
+  for (let k = 0; k < m; k++) { const x = ar[k] * br[k] - ai[k] * bi[k]; ai[k] = -(ar[k] * bi[k] + ai[k] * br[k]); ar[k] = x; }
+  fft(ar, ai); const or = new Float64Array(n), oi = new Float64Array(n);
+  for (let k = 0; k < n; k++) { const x = ar[k] / m, y = -ai[k] / m; or[k] = x * wr[k] + y * wi[k]; oi[k] = y * wr[k] - x * wi[k]; }
+  return [or, oi];
+}
+/* y with k samples instead of its own number, through its spectrum */
+function resize(y, k) {
+  const n = y.length, [fr, fi] = dft(y, new Float64Array(n)), gr = new Float64Array(k), gi = new Float64Array(k), c = Math.min(n >> 1, k >> 1);
+  gr[0] = fr[0];
+  for (let i = 1; i <= c; i++) {
+    if (2 * i === k) { gr[i] = fr[i]; continue; }                // the middle one counts once, and only its real part
+    gr[i] = fr[i]; gi[i] = -fi[i]; gr[k - i] = fr[i]; gi[k - i] = fi[i];
+  }
+  const [r] = dft(gr, gi); for (let i = 0; i < k; i++) r[i] /= n; return r;             // turned round, so forwards again
+}
+
+function makeSounds({ prog: P, sound: R }) {
+  const B = get32(P, 0x40034), waves = new Map();                // sound tables: programs, drums (+100), effects (+300), songs (+F00)
+  /* samples as numbers up to 1, loop start, and how much of the spectrum is in use */
+  function wave(w) {
+    if (waves.has(w)) return waves.get(w);
+    const h = w * 12, eight = R[h] >> 6 === 0, at = (R[h] & 63) << 16 | R[h + 1] << 8 | R[h + 2], n = 0x10000 - (R[h + 5] << 8 | R[h + 6]), x = new Float64Array(n);
+    for (let i = 0; i < n; i++) x[i] = eight ? (R[at + i] << 24 >> 24) / 128 : (get16(R, at + 2 * i) << 16 >> 16) / 32768;
+    const y = x.map((v, i) => v * (.5 - .5 * turn(i, n - 1)[0])), [re, im] = dft(y, new Float64Array(n)), e = new Float64Array((n >> 1) + 1); let sum = 0, part = 0, i = 0;
+    for (let k = 0; k < e.length; k++) sum += e[k] = re[k] * re[k] + im[k] * im[k];
+    while (i < e.length && (part += e[i]) / sum < .999) i++;
+    const r = { x, loop: get16(R, h + 3), eight, used: i / e.length, made: new Map() }; waves.set(w, r); return r;
+  }
+  /* Length, loop start and true ratio of a wave at another rate, and how to make it. A loop keeps a whole number of samples, so it still closes. */
+  function plan({ x, loop, made }, ratio) {
+    const n = x.length, l = n - loop, once = f => { if (!made.has(ratio)) made.set(ratio, f()); return made.get(ratio); };
+    if (l < 100) {                                               // not a tone: it plays once and then rests on its last samples
+      const q = 64, m = near(ratio * q), size = Math.ceil((n + 2 * q) / q) * q, r = m / q, len = Math.trunc(n * r);
+      return { len, loop: len - 2, r, make: () => once(() => {
+        const y = new Float64Array(size), step = 1 / (size - n - 1); y.set(x);
+        for (let i = n; i < size; i++) y[i] = x[n - 1] * (i === size - 1 ? 0 : 1 - (i - n) * step);     // fade the padding so that the ends meet
+        return resize(y, size / q * m).slice(0, len);
+      }) };
+    }
+    const m = near(l * ratio), reps = Math.ceil(loop / l) + 3, size = Math.floor((l + n + reps * l) / l) * l, start = Math.ceil(loop * m / l);
+    return { len: start + m, loop: start, r: m / l, make: () => once(() => {
+      const y = new Float64Array(size); for (let i = l; i < size; i++) y[i] = i - l < n ? x[i - l] : x[loop + (i - l - n) % l];
+      return resize(y, size / l * m).slice(m, m + start + m);
+    }) };
+  }
+  const whole = w => ({ len: w.x.length, loop: w.loop, r: 1, make: () => w.x });
+  /* wave numbers a song uses */
+  function song(s) {
+    const use = new Set();
+    for (let i = 0; i < 16; i++) {
+      let a = get32(P, B + 0xF00 + s * 64 + i * 4), prog = 0;
+      while (a) {
+        const b = P[a++], k = b & 0xF0; if (b < 0x80) continue;
+        if (k === 0x80) { use.add(b === 0x89 ? get16(P, B + 0x100 + P[a] * 4) : get16(P, B + prog * 2)); a += 2; }
+        else if (k === 0x90 || b === 0xD0) a++; else if (k === 0xC0) prog = P[a++]; else if (b === 0xD3 || k === 0xB0) break;
+      }
+    }
+    use.delete(0xFFFF); return [...use].sort((a, b) => a - b);
+  }
+  const entry = (w, flags, len, loop, r, at) => { const e = new Uint8Array(12); e[0] = w; e[1] = flags; put16(e, 2, len); put16(e, 4, loop); put16(e, 6, near(r * CLOCK * 0x4000)); put32(e, 8, at); return e; };
+
+  /* the longer effects, at the best quality that fits the gaps: entries, one file per gap */
+  function packEffects(list) {
+    for (let i = 0; i < 14; i++) {
+      const keep = 1.2 - i * .05, items = list.map(w => { const v = wave(w), r = Math.min(1, v.used * keep), p = r < .95 ? plan(v, r) : whole(v); return { w, p, bytes: Math.ceil(p.len / 8) * 4 }; });
+      const files = GAPS.map(() => []), size = [0, 0, 0], where = new Map(); let fit = true;
+      for (const it of [...items].sort((a, b) => b.bytes - a.bytes)) {
+        let g = -1; const left = k => GAPS[k][1] - GAPS[k][0] - size[k]; for (let k = 0; k < 3; k++) if (left(k) >= it.bytes && (g < 0 || left(k) < left(g))) g = k;
+        if (g < 0) { fit = false; break; } where.set(it.w, [g, size[g]]); files[g].push(it); size[g] += it.bytes;
+      }
+      if (!fit) continue;
+      const whole2 = Math.ceil(size[2] / 2048) * 2048, base = [GAPS[0][0], GAPS[1][0], GAPS[2][1] - whole2], first = new Map();
+      const out = files.map((f, g) => join([...f.map(it => { const [v, d] = adpcm(it.p.make()); first.set(it.w, v); return d; }), new Uint8Array(g === 2 ? whole2 - size[2] : 0)]));
+      return [items.map(({ w, p }) => entry(w, 0, p.len, first.get(w) & 0xFFFF, p.r, base[where.get(w)[0]] + where.get(w)[1])), out];
+    }
+    throw new Error('the longer effects do not fit');
+  }
+  /* entries and data for samples that stay in sound memory; 16 bits where there is room, tones first */
+  function packWaves(list, base, room, cap = 1, spare = 1) {
+    const items = list.map(w => { const v = wave(w), tone = v.x.length - v.loop >= 100, r = Math.max(.125, Math.min(cap, 1, v.used * (tone ? 2 : 1.2) * spare)); return { w, p: r < .85 ? plan(v, r) : whole(v), native: v.eight, eight: true, tone }; });
+    let left = room - items.reduce((n, it) => n + (it.p.len + 4 + 3 & ~3), 0); if (left < 0) return null;
+    for (const it of [...items].sort((a, b) => b.tone - a.tone || a.p.len - b.p.len)) if (!it.native && it.p.len + 4 <= left) { it.eight = false; left -= it.p.len + 4; }
+    return { low: items.filter(it => it.eight).length, make: () => {
+      const ents = [], data = []; let at = 0;
+      for (const { w, p, eight, tone } of items) {
+        const x = p.make(), n = p.len, top = eight ? 127 : 32767, o = new Uint8Array(eight ? n + 7 & ~3 : 2 * n + 11 & ~3);
+        for (let i = 0; i < n + 4; i++) { const s = i < n ? x[i] : tone ? x[p.loop + i - n] : x[n - 1], v = Math.max(-top - 1, Math.min(top, near(s * top))); if (eight) o[i] = v; else put16(o, 2 * i, v); }
+        ents.push(entry(w, +eight, n, p.loop, p.r, base + at)); data.push(o); at += o.length;
+      }
+      return [ents, join(data)];
+    } };
+  }
+  const out = {}, sets = [], effects = [...new Set(Array.from({ length: NSFX }, (_, i) => get16(P, B + 0x300 + i * 6)))].sort((a, b) => a - b);
+  [sets[0], out['SND.BIN']] = packWaves(RESIDENT, 0, 0x80000).make(); const base = out['SND.BIN'].length, room = RING_AT - base;
+  let files; [sets[1], files] = packEffects(effects.filter(w => !RESIDENT.includes(w))); files.forEach((f, i) => { out[`FX${'ABC'[i]}.BIN`] = f; });
+  for (let s = 0; s < NSONG; s++) {
+    const list = song(s); let r, cap = 1; for (let i = 0; !(r = packWaves(list, base, room, cap)); i++) cap = 1 - (i + 1) * .02;
+    for (const spare of [4, 2.5, 1.6, 1.3]) { const t = packWaves(list, base, room, cap, spare); if (t && t.low <= r.low) { r = t; break; } }     // room left: keep more of the quiet high notes
+    [sets[2 + s], out[`MUS${s}.BIN`]] = r.make();
+  }
+  const dir = new Uint8Array(sets.length * 256); sets.forEach((e, i) => { put32(dir, i * 256, e.length); dir.set(join(e), i * 256 + 4); }); out['SNDDIR.BIN'] = dir; return out;
+}
+const STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+  157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+  1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+  12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767], NEXT = [-1, -1, -1, -1, 2, 4, 6, 8];
+/* first value, packed samples */
+function adpcm(x) {
+  const v = Array.from(x, s => Math.max(-32768, Math.min(32767, near(s * 32767)))), o = new Uint8Array(Math.ceil(v.length / 8) * 4); let pred = v[0], idx = 0;
+  v.forEach((t, i) => {
+    const st = STEP[idx]; let d = t - pred, c = 0, q = st >> 3; if (d < 0) { c = 8; d = -d; }
+    if (d >= st) { c |= 4; d -= st; q += st; } if (d >= st >> 1) { c |= 2; d -= st >> 1; q += st >> 1; } if (d >= st >> 2) { c |= 1; q += st >> 2; }
+    pred = Math.max(-32768, Math.min(32767, c & 8 ? pred - q : pred + q)); idx = Math.max(0, Math.min(88, idx + NEXT[c & 7])); o[i >> 1] |= i & 1 ? c : c << 4;
+  });
+  return [v[0], o];
+}
+
+/* Writes the Saturn disc: start-up area, file system, and raw sectors with their error-correction codes. */
+const RAW = 2352, LOAD = 0x06004000, TITLE = 'TETRIS THE ABSOLUTE THE GRANDMASTER 2+ S';
+
+/* Sega's start-up code: 3,328 bytes that every Saturn disc carries and the console insists on.
+   It is Sega's copyright, so it is not in this project: it is copied from a disc the user has. */
+const BOOT_HASH = '96b8ea48819cfa589f24c40aa149c224c420dccf38b730f00156efe25c9bbc8f', BOOT_SIZE = 3328;
+async function findBootCode(files) {
+  for (const file of files) {
+    const b = await file.read(0, 1 << 20), good = async d => d.length === BOOT_SIZE && d[0] === 0x4F && d[1] === 0x22 && sha256(d) === BOOT_HASH;
+    /* a raw image has other bytes between the 2048-byte pieces: take those out first */
+    if (b[0] === 0 && b[1] === 255 && b[11] === 0) { const at = b[15] === 2 ? 24 : 16, d = join(Array.from({ length: 2 }, (_, i) => b.subarray(i * RAW + at, i * RAW + at + 2048))).slice(256, 256 + BOOT_SIZE); if (await good(d)) return d; }
+    for (let i = 0; i + BOOT_SIZE <= b.length; i += 2) if (b[i] === 0x4F && b[i + 1] === 0x22 && await good(b.subarray(i, i + BOOT_SIZE))) return b.slice(i, i + BOOT_SIZE);
+  }
+  throw new Problem('No Saturn start-up code was found in the disc image. Please choose track 1 of a Saturn game, as a .bin or .iso file.');
+}
+/* in plain code because browsers offer their own only to pages from the internet, not to a saved copy */
+function sha256(m) {
+  const primes = []; for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+  /* first 32 bits of the fraction of a root, by halving */
+  const root = (p, e) => { let lo = 0n, hi = 1n << 40n; const want = BigInt(p) << BigInt(32 * e); while (hi - lo > 1n) { const mid = lo + hi >> 1n; if (mid ** BigInt(e) <= want) lo = mid; else hi = mid; } return Number(lo & 0xFFFFFFFFn) | 0; };
+  const K = primes.map(p => root(p, 3)), H = primes.slice(0, 8).map(p => root(p, 2)), n = m.length, d = new Uint8Array(n + 72 & ~63), W = new Int32Array(64), rot = (x, k) => x >>> k | x << 32 - k;
+  d.set(m); d[n] = 128; put32(d, d.length - 4, n * 8);
+  for (let p = 0; p < d.length; p += 64) {
+    for (let i = 0; i < 64; i++) W[i] = i < 16 ? get32(d, p + 4 * i) : W[i - 16] + W[i - 7] + (rot(W[i - 15], 7) ^ rot(W[i - 15], 18) ^ W[i - 15] >>> 3) + (rot(W[i - 2], 17) ^ rot(W[i - 2], 19) ^ W[i - 2] >>> 10);
+    let [a, b, c, e4, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) { const t = h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + (e & f ^ ~e & g) + K[i] + W[i] | 0, u = (rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + (a & b ^ a & c ^ b & c) | 0; h = g; g = f; f = e; e = e4 + t | 0; e4 = c; c = b; b = a; a = t + u | 0; }
+    [a, b, c, e4, e, f, g, h].forEach((v, i) => { H[i] = H[i] + v | 0; });
+  }
+  return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+/* The first 16 sectors: description, Sega's code, the regions the disc runs in, and the jump to the program */
+function startArea(boot, size) {
+  const o = new Uint8Array(0x8000), put = (at, s) => o.set(ascii(s), at);
+  put(0, 'SEGA SEGASATURN SEGA TP HOMEBREWTGM2PLUSS V1.00020261224CD-1/1  JTUE      '); o.fill(32, 74, 208); put(80, 'J'); put(96, TITLE);
+  put32(o, 0xE0, 0x1800); put32(o, 0xF0, LOAD); put32(o, 0xF4, size); o.set(boot, 0x100);
+  ['For JAPAN.', 'For TAIWAN and PHILIPINES.', 'For USA and CANADA.', 'For EUROPE.'].forEach((s, i) => { put32(o, 0xE00 + 32 * i, 0xA00E0009); put(0xE04 + 32 * i, s.padEnd(28)); });     // each a jump over itself
+  [0x9108, 0xE010, 0x2100, 0xE001, 0x2100, 0xD103, 0x412B, 0x0009, 0, 0, 0xFE92].forEach((v, i) => put16(o, 0xE80 + 2 * i, v)); put32(o, 0xE98, LOAD);     // empty the processor's cache, go to LOAD
+  return o;
+}
+/* files = [[name, bytes]...]; the console runs the first one, so its name must sort first */
+function makeImage(boot, files) {
+  const up = n => Math.ceil(n / 2048), both = (o, at, v) => { for (let i = 0; i < 4; i++) { o[at + i] = v >>> 8 * i; o[at + 7 - i] = v >>> 8 * i; } }, both2 = (o, at, v) => { o[at] = o[at + 3] = v; o[at + 1] = o[at + 2] = v >> 8; };
+  const record = (name, lba, size, folder) => { const n = 33 + name.length, o = new Uint8Array(n + (n & 1)); o[0] = o.length; both(o, 2, lba); both(o, 10, size); o.set([126, 12, 24], 18); o[25] = folder ? 2 : 0; both2(o, 28, 1); o[32] = name.length; o.set(ascii(name), 33); return o; };
+  let lba = 21; const recs = [record('\0', 20, 2048, true), record('\x01', 20, 2048, true)], at = files.map(([name, b]) => { recs.push(record(name + ';1', lba, b.length)); lba += up(b.length); return lba - up(b.length); });
+  const o = new Uint8Array((lba + 150) * 2048), S = 16 * 2048;   // 150 sectors of run-out, so the drive can read ahead
+  o.set(startArea(boot, files[0][1].length)); o.fill(32, S + 8, S + 72); o.set(ascii('\x01CD001\x01'), S); o.set(ascii('SEGA SEGASATURN'), S + 8); o.set(ascii('TGM2_PLUS_S'), S + 40);
+  both(o, S + 80, lba + 150); both2(o, S + 120, 1); both2(o, S + 124, 1); both2(o, S + 128, 2048); both(o, S + 132, 10); o[S + 140] = 18; o[S + 151] = 19; o.set(record('\0', 20, 2048, true), S + 156);
+  o.fill(32, S + 190, S + 813); o.set(ascii('2026122400000000\0'.repeat(2) + '0000000000000000\0'.repeat(2) + '\x01'), S + 813);
+  o.set(ascii('\xffCD001\x01'), S + 2048); o.set([1, 0, 20, 0, 0, 0, 1, 0], S + 2 * 2048); o.set([1, 0, 0, 0, 0, 20, 0, 1], S + 3 * 2048); o.set(join(recs), S + 4 * 2048);
+  files.forEach(([, b], i) => o.set(b, at[i] * 2048)); return o;
+}
+const F2 = new Uint8Array(256), B2 = new Uint8Array(256), EDC = new Uint32Array(256);
+for (let i = 0; i < 256; i++) { const j = i << 1 ^ (i & 128 ? 0x11D : 0); let e = i; F2[i] = j; B2[(i ^ j) & 255] = i; for (let k = 0; k < 8; k++) e = e >>> 1 ^ (e & 1 ? 0xD8018001 : 0); EDC[i] = e >>> 0; }
+/* 2048-byte sectors to raw ones */
+function rawSectors(d) {
+  const n = d.length / 2048, o = new Uint8Array(n * RAW), bcd = v => (v / 10 | 0) << 4 | v % 10;
+  const ecc = (s, major, minor, mul, inc, to) => { const all = major * minor; for (let m = 0; m < major; m++) { let ix = (m >> 1) * mul + (m & 1), a = 0, b = 0; for (let i = 0; i < minor; i++) { const t = o[s + 12 + ix]; ix += inc; if (ix >= all) ix -= all; a ^= t; b ^= t; a = F2[a]; } a = B2[F2[a] ^ b]; o[s + to + m] = a; o[s + to + major + m] = a ^ b; } };
+  for (let i = 0; i < n; i++) {
+    const s = i * RAW, t = i + 150; let e = 0;
+    o.fill(255, s + 1, s + 11); o[s + 12] = bcd(t / 4500 | 0); o[s + 13] = bcd((t / 75 | 0) % 60); o[s + 14] = bcd(t % 75); o[s + 15] = 1; o.set(d.subarray(i * 2048, i * 2048 + 2048), s + 16);
+    for (let k = s; k < s + 2064; k++) e = e >>> 8 ^ EDC[(e ^ o[k]) & 255];
+    for (let k = 0; k < 4; k++) o[s + 2064 + k] = e >>> 8 * k;
+    ecc(s, 86, 24, 2, 86, 2076); ecc(s, 52, 43, 86, 88, 2248);
+  }
+  return o;
+}
+
+/* A zip of files = [[name, bytes]...], as a Blob. */
+async function zip(files) {
+  const parts = [], list = []; let at = 0; const le = (o, p, n, v) => { for (let i = 0; i < n; i++) o[p + i] = v >>> 8 * i; };
+  const add = b => { parts.push(b); at += b.length ?? b.size; };
+  for (const [name, b] of files) {
+    const packed = await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('deflate-raw'))).blob(), n = ascii(name), h = new Uint8Array(30 + n.length), c = new Uint8Array(46 + n.length);
+    le(h, 0, 4, 0x04034B50); le(h, 4, 2, 20); le(h, 8, 2, 8); le(h, 12, 2, 0x5D98); le(h, 14, 4, crc32(b)); le(h, 18, 4, packed.size); le(h, 22, 4, b.length); le(h, 26, 2, n.length); h.set(n, 30);
+    le(c, 0, 4, 0x02014B50); le(c, 4, 2, 20); c.set(h.subarray(4, 30), 6); le(c, 42, 4, at); c.set(n, 46); list.push(c); add(h); add(packed);
+  }
+  const from = at, end = new Uint8Array(22); list.forEach(add);
+  le(end, 0, 4, 0x06054B50); le(end, 8, 2, files.length); le(end, 10, 2, files.length); le(end, 12, 4, at - from); le(end, 16, 4, from); add(end);
+  return new Blob(parts, { type: 'application/zip' });
+}
+
+/* From the user's files to the finished disc image. */
+/* A file for the arcade game or for the Saturn disc is { name, size, read(from, length) }. Returns { image, crc, files }.
+   extra: more files for the disc, for tests */
+async function createDisc(romFiles, discFiles, kit, progress = () => {}, extra = {}) {
+  progress(0, 'Checking your files'); const boot = await findBootCode(discFiles), roms = await readRoms(romFiles);
+  progress(.05, 'Building the program'); const { 'MAIN.BIN': main, ...made } = makeProgram(roms, kit); made['NV.BIN'] = roms.settings;
+  progress(.07, 'Converting the music and sound effects'); Object.assign(made, makeSounds(roms));
+  progress(.2, 'Converting the sprites'); Object.assign(made, makeSprites(roms));
+  for (let i = 0; i < 14; i++) { progress(.25 + .7 * i / 14, `Converting picture ${i + 1} of 14`); Object.assign(made, makePicture(roms, i)); }
+  progress(.95, 'Writing the disc'); Object.assign(made, extra); const first = new Uint8Array(Math.max(0x20000, Math.ceil(main.length / 2048) * 2048)); first.set(main);
+  const files = [['0TGM2.BIN', first], ...Object.entries(made).sort(([a], [b]) => a < b ? -1 : 1)], image = rawSectors(makeImage(boot, files));
+  return { image, crc: crc32(image), files };
+}
+
+const KIT = {"sizes":[376552,222152],"copy":[[0,256,1920,199804],[0,356352,201756,20197],[0,222012,242496,60],[1,0,221956,22328],[1,24576,262144,166804],[1,191380,467348,8],[1,191388,486556,8],[1,191396,505764,8],[1,191404,524972,8],[1,191412,544180,8],[1,191420,563388,8],[1,191428,601796,8],[1,191436,621004,8],[1,191444,640212,8],[1,191452,659420,8],[1,191460,678628,30692]],"moved":[[1859584,"jgIwAgIClALWBcoBlBACApgDAgICngGgYAIEAgICAgICAgICBIgBAgKgAgS+AQSiBzqGCN4KAuIHAgICAtActhiyaQSaAeYB9gH4AQiaA4QCBAICRgSYAd4BkAMCAgIC7i8E1IYBAgICAgL6BaQJBLanAboZiAE60gHgDvoB6gFivA3atAUCAgICAgICAgIClFYCAgICAgICAgICAgICAgICAgIG3gECBAIEAgQCuA0CAgaqDwICAgICAgICAgICAgIGAgICAgICAgICAgIKAgICAgICAgICAgICAgIEAgICAgICAgICAgIKAgICAgICAgICAgICAgIEAgICAgICAgICAgICAgYCAgICAgICAhACAgICAgICAvj5BEoCAgICAgICAgICAgICAgQCAgICAgICAgICAgICAgIEAgICAgICAgICAgICAgICBAICAgICAgICAgICAgICAgQCAgICBAICAgIEAgICAgQCAgICBAQCAgQCAgQCAgQCAgQCAgQCAgQCAgQCAgQCAgQCAg=="],[16640,"kAIGAgICAgICAgICAgYGAgICCgIIAgICAgJcAgICAg6GAQICBAICAgYCAgJ8AgICAgICAgICBAJKAlwCTgKEAQICAgICogECBAQKBKIBBs4CuAEEAsgCAgICbpQBAgICAgIEAgJeAgICAgICAm4KmgECAgICAgIGCHAGAoABigECBLYCAgKOAQICAgJcAqoBiAGEAQICkAEClgEEBgSIAQIECJYBkgECBMYEkgEKAgICAgKOCrYBhgGaAQIEZgSCAQSyAdwKmAMCggSIAQJWBjgESAQCagICsgEElAEEBgIEAoIBAqABAgQEcgLqAgICBI4BAgqKAQQCBAQCApQBBAICBAICrAcCIM4CAgJiCrQBBAQCBAKUAQICBAqCAXYCBgICAp4BjgECAgIGkgEEAgRiBAKkAQKCAQICBDACApYBcAQCAgIEogMCAgL+AQIEAgICBA4CAgYWdgoICAKeAhACAgSaAQIGCASkAgLQAgKGAQICBAICAgICAgIGBgRwAgQCAgQCAggCAgICJgJ6BnYEAgICAqgEegIEAjICAgYCFsQBAgICAgoGAgIGCoIBAgICAgICAgYC8AMCBgICAgICAgICAmQCAgICAgICAgJSAgZyCAICBn4EAgQCArABAhD0AQICAgICAgICAn7iAQYEkAECAgIIEAICAgL0AQICAgQCCgICAgICAgICAgICAgICAgICagICBgICtgECAggCAoABAgaEAgYEAgIClgECAggCAnwCAgICAgICAgICbgICAgICAgQCgAECAgICAoQBBgICqgECBgKIAQICAgaKAQKqAQYCAgICAgIGAgICnAECAgICAgIEBgICAgLqAgYGAgICeAYCAgICAgICAogBAgICApIBAoABAgICAgICAgICAgJYAgIIBHACAgICArgBAgICAgQCAgICAgIChgECAgICAgIEBAK4AQIEAgIEAgICAgICAgSmAQIEAgICAgZ+AgICpAEEAggCAgICAgICApABAsYBAgICAgICAnQCAgICApABAgICAgwCAmICAm5WAgoCAgKyAQICigECpAGSAQIIAgIClAECAgJ0AgSeAQL+ARQEAmoCrAECApgBBgICApYBBLABBgi4AQowtAECApYBjgECAooBAgIEsgECAgIEAgSSAYIBCAIWhAECAgIEBKYBBAKKAQgEVAScAQQCAqwBAgKQAQIKngEEAoIBAoYBBIIBBJABAhSoAcIDwAECAgICAoIBlgEMAmgCBAKSAQICAgQCUgICAkwCAgbiAQICAnYCArQBbqwBBgICZnigAZYCVKYBxgMEAsYBBAICBKgBmAEGCEoIAoABBAqaAQICCAICygUGAgIGBKABAgJ+ApwBCC6SApgBZgZYlAHEAqoBeD6IAgYCeAyAAgICrgEEAgRuBAaeAQ4EBHp8BgYEAgICAgICAgQOAiACagICAgJqAgICBAYCAgQEBoABAgICAgQCAgQEBgIEQAKAAQICAgIEAgIEBAYCBE4CggECAgICBAICBAQGAgRAApYBAgIEAgIEBAICBAIEAgICAgIqAgh2AgICAgIEWgIGAgICagICBkoCAgKOAQICAgIEAgICAgIGCA40BASOAQQCBAICAgQCAgQCAlwEBAICAgICWgICAgQCAooBAgICBAIEUgIEAoYBqgECjAEskAHuAfAD1AH4BaIBAgIGBAIEAq4BBgIEAgIonAGoAgICAgYEsgECBAQCBKwBAgQECJgBAgIEZgSOAQICAlCgAQICBMYBnAECAowBBAI8lAGCAQICAgICwgECAgQCAgSUAwaYBOgChgECAgICAgp8AgICAgLMAgKMAYwBjAGUAZQBBgICPpQBAgICAgbMAZIBgAHKAaoB+AEEAjBgAgIC0gICogICAi5gAgICxgICwgFUAgIokAECAgKUATwEKJABAgIClgE8BCxkAgIEiAMCAmjQAgISfAICAgICrgF8ogECLgI2tAECAgJQ7gEEAgK8A3ACsAFABoYBAgICAgIC0AHgAS5OAgICArgCzAICBAJIsgECAgICjAYChgECAgICAgqEAQICAgKSAQKuAQQCAoQBAlYCmAEGAgIEAn4EAgKEAQYCAgQCagICdgQCAgICpgF8cgKCAgIsTAICAgKYBJYBxgM4BngCBAYCAgQCeAIEBgICBAKkAgICDAKWAXICBARuAgQElAECBARMtAECBARwAgQEogEEkgF6bgIEBHoCBAS8AQaoAQisAgICAqIBAuIDegICBGAGtgECAgICAgICBAKGAe4CAv4CBAKEApwBAgICkAJoAowBBAYCAgKqAQgCBgICjAEGAgICBCwCAm4CBARuAgQEbgIEBG4CBARuAgQEbgIEBG4CBARuAgQEQI4C6AK2AQSgAegBlAF+9AK+Aq4DmAPCBe4E7g68AegBtAGmAY4CqAEG8gF6mAGcARL8BhA2EKQBDiwSsAFiAo4BAr4CBEBAQKABAgY+tgEIRqYBBBBaEMgBBGS+AQRwzgEEEjQShgEEKjheMlwyXDJAngEGBAYCAooBBIoBngHEC7oDgAICAgKYAQKCBAICAgICAgICAgIQAgICApgCBAICDgQCAgICAgICAgICBALwARICAgICAgICAgICCAIMAgICeGICjAEYkAMCjAcGAr4BAgYChgECBpYBBgKCB5QNKlQCBggEzgECVALyBQJ81AkCBHqeCmjQAqABXJwBWr4BngECAgQChAICAgICAggCAtIDAmgCAtIBAurlBAICAgICAgICAgICAgICAgICAgICAgICAgICAsYZAgICAgICAgICAgICmAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAqAIAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgKsHwICqgECBMACAgICAgICAgICAgKISQICAgICAgICAgICAgICAgICAgICAgICAjgCAgICjAcCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgKaAQICAgICAgICAgICAgICAgICAg=="],[-485600512,"zAICgAGAARaYAVZSDFCOAQKsAYCgAYAGuoAEogLYAoIYBgQEiBvuDkxGVFZoUl5OUkpWXERYXg=="],[-502770944,"ygP+BwICAgICAgICAgICAgKodQICagLmE7oBAg4CAv4YjDXkXgKyAgIIpgECBt4BAgbuAQIG4AUCxvEBBAKWDgICAgLmBwICAr49BNAXrALiAqACzk0C"],[1609984,"sgoEhAyqAsgEqgTaTA7mBZIBBJICBn6qMAICAs43AgICAgICAgK0E4wBDIACwgICAgIEngEGfowBggEIBoQBCgIIAgKsAQIEogcEwAgC4g0EAgICngEEAgICApoBUoYBCqYB1AW2AQICAooTAgKkAQJ4rAECAgICArQG9AHoAe4CxAZyjgGsBAIC7gECAuoBdAICAgICAgICAgICAgICAgKoAgIEApgCdgICAgICAgICAgICAgICAgLyAaQCAqIIvAEKlAkCMvYDtHiOAcoCApABeHieAYoCCHKqBIQBkAz6D7YBBAyQARCkAXh4eHh4eHjShwcCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICngUCAgICxEUCAqoCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIIAgICAq4CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICggECAgJcAgICAgICAmICBAIEAgQCBAIEAgQCAgICAgICAgICAgICAgICAgICAgLGBAICAgICAgICAgICAgICAvwIAgQCAgSk/gUKBAICAgIgBQQEDwQEBBAEBAQaIgICAgICAgIOCwZQKQICAgICAgICAgICAgICAg=="],[-502706176,"5gs="],[-502661120,"6Av4jwW4DYACvAI="],[-502464512,"7AsC0KsBArxY3LgCpAMCArgFqkW8A9g8uAHGAaQB"],[1875196,"mg0CmgH6B6oL8AUCjAGqAQKQAQJ+AgKAAQKuA44EwgbABKgYogOKAZgEnAGKCYwCwgGuAwrQA+IEjAMCAgK6CKYBggLMCt4kjBu4ArgBAgIC0AMMAgKWAZICmAJs1hNeoAGwAaYICI4CqAECAsABEgICngJqngFSwAJ81gMCcHK0A+gCBMgCAggCAgrGAcgCBN4BCPAVxgICBrYECgJwArABfAK0Fr4CsgHgDrwB+gPCAbwBqAH6A64ElgHWApwGAoABAgKoAYoBilewG/YE2gsCAswCAgYCgAEC4AF4Auwc/AS6AeQ9tAL+AQICAgTuAQQCAgKUBz62AQQCSKYB9gk2WjRaNFpAonHuuAUCAgIC"],[-486649080,"vOQFAgJ8AgZYAgaWAgREBKoBAgICAgJMAgICAgJoAtgBRgQCcAICegICWAIMUgQIVAL0EAIE"],[-502767616,"qIMG"],[1744384,"1o8M1JoF"],[1763584,"2I8M0JoF"],[1782784,"3I8MypoF"],[1725184,"3o8MzpoF"],[1821184,"4I8MwpoF"],[1686784,"4o8MzJoF"],[1667584,"5I8MzJoF"],[1801984,"5o8MvpoF"],[1648384,"6I8MypoF"],[1629184,"6o8MypoF"]],"own":[[0,0,"3wfRCNII4AAxIokCIQKv+3EE0AZACwAJ0AVAKwAJAAkGDQAABgP9UAYFP1QGA6uABgOg"],[0,40836,"BgOgAA=="],[0,89172,"BgOjPA=="],[0,90664,"BgOjPAAi7xwAIFBS"],[0,92040,"BgOjPAAgUFI="],[0,92304,"BgOjPA=="],[0,92740,"BgOjPA=="],[0,94628,"BgOjPA=="],[0,95732,"BgOjPA=="],[0,96240,"BgOjPAAgUPA="],[0,96728,"BgOjPA=="],[0,97856,"BgOjPA=="],[0,158064,"0AFAKwAJAAkGA63g"],[0,162250,"AAk="],[0,162260,"AAk="],[0,162272,"AAk="],[0,162280,"AAk="],[0,162290,"AAk="],[0,162892,"AAk="],[0,162914,"AAk="],[0,162924,"AAk="],[0,162932,"AAk="],[0,162942,"AAk="],[0,164906,"AAk="],[0,165038,"AAk="],[0,165060,"AAk="],[0,165082,"AAk="],[0,165088,"AAk="],[0,165096,"AAk="],[0,165102,"AAk="],[0,175868,"AAk="],[0,175892,"w18="],[0,175952,"AAk="],[0,175994,"w18="],[0,176000,"AAk="],[0,176202,"AAk="],[0,176226,"w18="],[0,176410,"AAk="],[0,176452,"w18="],[0,176462,"AAk="],[0,176720,"AAk="],[0,176744,"w18="],[0,176802,"AAk="],[0,176844,"w18="],[0,176852,"AAk="],[0,177302,"AAk="],[0,177326,"w18="],[0,177384,"AAk="],[0,177426,"w18="],[0,177432,"AAk="],[0,189484,"w24="],[0,189508,"w30="],[0,189596,"w24="],[0,189666,"w30="],[0,189688,"w24="],[0,189762,"w30="],[0,189856,"w24="],[0,189898,"w30="],[0,189920,"w24="],[0,189992,"w30="],[0,190540,"w2A="],[0,190558,"w3I="],[0,190626,"w2A="],[0,190644,"w3I="],[0,190694,"AAk="],[0,190800,"w2E="],[0,190810,"w3A="],[0,190820,"w2E="],[0,190830,"w3A="],[0,190840,"AAk="],[0,190860,"AAk="],[0,190920,"AAk="],[0,190940,"AAk="],[0,190960,"AAk="],[0,190980,"AAk="],[0,191000,"AAk="],[0,191144,"AAk="],[0,191200,"w2I="],[0,191210,"w3A="],[0,191220,"w2E="],[0,191230,"w3A="],[0,191288,"w2A="],[0,191298,"w3E="],[0,191310,"w2A="],[0,191320,"w3E="],[0,191332,"w2A="],[0,191342,"w3E="],[0,191370,"w2I="],[0,191380,"w3A="],[0,191390,"w2E="],[0,191400,"w3A="],[0,191972,"w24="],[0,191992,"w30="],[0,192016,"w24="],[0,192036,"w30="],[0,192098,"w24="],[0,192120,"w30="],[0,192142,"w24="],[0,192166,"w30="],[0,192222,"w24="],[0,192328,"w30="],[0,192350,"w24="],[0,192424,"w30="],[0,192484,"w24="],[0,192526,"w30="],[0,192580,"w24="],[0,192652,"w30="],[0,192714,"w24="],[0,192770,"w3M="],[0,192862,"w24="],[0,192966,"w3A="],[0,194414,"AAk="],[0,194452,"AAk="],[0,194490,"AAk="],[0,194528,"AAk="],[0,194572,"AAk="],[0,194600,"AAk="],[0,194628,"AAk="],[0,194720,"AAk="],[0,194748,"AAk="],[0,194788,"AAk="],[0,194816,"AAk="],[0,194854,"AAk="],[0,194934,"AAk="],[0,194962,"AAk="],[0,195004,"0AFAKwAJAAkGA6s8"],[0,195020,"AAk="],[0,195050,"AAk="],[0,195080,"AAk="],[0,195220,"AAk="],[0,195250,"AAk="],[0,195332,"AAk="],[0,195362,"AAk="],[0,195424,"AAk="],[0,195466,"AAk="],[0,195528,"AAk="],[0,195692,"AAk="],[0,195722,"AAk="],[0,195756,"AAk="],[0,195808,"AAk="],[0,195822,"0AFAKwAJBgOrXA=="],[0,195842,"AAk="],[0,195870,"AAk="],[0,195910,"AAk="],[0,196088,"AAk="],[0,196116,"AAk="],[0,196144,"AAk="],[0,196164,"AAk="],[0,196222,"AAk="],[0,196252,"AAk="],[0,196282,"AAk="],[0,196406,"AAk="],[0,196436,"AAk="],[0,196512,"AAk="],[0,196542,"AAk="],[0,196600,"AAk="],[0,196620,"0AFAKwAJAAkGA6rM"],[0,196724,"AAk="],[0,196752,"AAk="],[0,196780,"AAk="],[0,196958,"AAk="],[0,196986,"AAk="],[0,197014,"AAk="],[0,197034,"AAk="],[0,197060,"0AFAKwAJAAkGA6r8"],[0,221184,"4PBgDEAO3x3RHdIe0x5zA0MJYBYiAkMQj/tyBNEb0hywJAAJ0RvSHLAgAAnRG9AcIQIRARECEQPgAREE0BkRBdEZ4ABADkELAAmv/gAJAAkvBi8WUPLRAyEC0ANh9kArYPYACQYD/VQGA6Sc4AAhAnEEMSKL+wALAAkACQYNAAAGBbAABgNNfAAATuUGBgAABgsZtAYNAAAGDlMABgd1qDVTDw80UZevBgBBAC8GLxbg8GAMQA7RBWASIAiJAXD/IQJh9mD2ACsACQAJBgYAMC8GLxZgA9FJIQBh9mD2ACsACQAJLwYvFmAT0UQhAGH2YPYAKwAJAAkvBi8WYCPRPyEAYfZg9gArAAkACS8GLxZgM9E6IQBh9mD2ACsACQAJLwYvFmBD0TUhAGH2YPYAKwAJAAkvBi8WYFPRMCEAYfZg9gArAAkACS8GLxZgY9ErIQBh9mD2ACsACQAJLwYvFmBz0SYhAGH2YPYAKwAJAAkvBi8WYIPRISEAYfZg9gArAAkACS8GLxZgk9EcIQBh9mD2ACsACQAJLwYvFmCj0RchAGH2YPYAKwAJAAkvBi8WYLPREiEAYfZg9gArAAkACS8GLxZgw9ENIQBh9mD2ACsACQAJLwYvFmDT0QghAGH2YPYAKwAJAAkvBi8WYOPRAyEAYfZg9gArAAkACQYFI9AvBmADoDgvFi8GYBOgNC8WLwZgI6AwLxYvBmAzoCwvFi8GYEOgKC8WLwZgU6AkLxYvBmBjoCAvFi8GYHOgHC8WLwZgg6AYLxYvBmCToBQvFi8GYKOgEC8WLwZgs6AMLxYvBmDDoAgvFi8GYNOgBC8WLwZg46AALxYvJi82YgzRC2AQQBgiC2It0QljEpAMIDkwDNEIASVzAdEFITJj9mL2YfZg9gArAAkD/wAJBgUj0AYFI9QGBSPYBgOg0AYDoOQGA6D4BgOhDAYDoSAGA6E0BgOhSAYDoVwGA6FwBgOhhAYDoZgGA6GsBgOhwAYDodQGA6HoAAAAAAYDogAGA6IIBgOiEAYDohgGA6IgBgOiKAYDojAGA6I4BgOiQAYDokgGA6JQBgOiWAYDomAGA6JoBgOicAAAAAAACnhc"],[0,222072,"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"],[0,376548,"AP///w=="]],"crc":2482332432};
+const NAME = 'Tetris The Absolute The Grandmaster 2+ S';
+onmessage = async ({ data }) => {
+  const open = f => ({ name: f.name, size: f.size, read: async (at, n) => { try { return new Uint8Array(await f.slice(at, at + n).arrayBuffer()); } catch { throw new Problem(`The browser could not read ${f.name}. If it is on a network or cloud drive, copy it to this computer first.`); } } });
+  try {
+    const { image, crc } = await createDisc(data.rom.map(open), data.disc.map(open), KIT, (value, text) => postMessage({ value, text }));
+    postMessage({ value: .97, text: 'Packing the zip' });
+    const cue = ascii(`FILE "${NAME}.bin" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n`);
+    postMessage({ zip: await zip([[NAME + '.bin', image], [NAME + '.cue', cue]]), name: NAME + '.zip', same: crc === KIT.crc });
+  } catch (x) { postMessage({ error: x instanceof Problem ? x.message : 'Something went wrong: ' + x.message }); }
+};
+</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id), say = (t, c = '') => { $('say').textContent = t; $('say').className = c; };
+let link = null, busy = false;
+const ready = () => { $('go').disabled = busy || !($('rom').files.length && $('disc').files.length); };
+for (const id of ['rom', 'disc']) {
+  const box = $(id).parentElement; $(id).addEventListener('change', () => { if (!busy) say(''); $('save').hidden = true; ready(); });
+  for (const k of ['dragover', 'dragleave', 'drop']) box.addEventListener(k, e => { e.preventDefault(); box.classList.toggle('over', k === 'dragover'); if (k === 'drop' && e.dataTransfer.files.length) { $(id).files = e.dataTransfer.files; $(id).dispatchEvent(new Event('change')); } });
+}
+$('go').addEventListener('click', () => {
+  const rom = [...$('rom').files], disc = [...$('disc').files];
+  if (disc.every(f => /\.cue$/i.test(f.name))) return say('That is a .cue file. Please choose the large .bin file that goes with it.', 'bad');
+  if (disc.every(f => /\.(chd|zip|7z|rar)$/i.test(f.name))) return say('That Saturn disc image is compressed. Please unpack it and choose the .bin or .iso file for track 1.', 'bad');
+  if (link) URL.revokeObjectURL(link); link = null; busy = true; ready(); $('save').hidden = true; $('bar').hidden = false; $('bar').value = 0; say('Checking your files');
+  const w = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' })));
+  const stop = () => { w.terminate(); busy = false; $('bar').hidden = true; ready(); };
+  w.onerror = () => { stop(); say('This browser could not run the disc creator. Please try a current version of Edge, Chrome, Firefox or Safari.', 'bad'); };
+  w.onmessage = ({ data: m }) => {
+    if (m.error) { stop(); say(m.error, 'bad'); }
+    else if (m.zip) {
+      stop(); link = URL.createObjectURL(m.zip); $('save').href = link; $('save').download = m.name; $('save').hidden = false; $('save').focus();
+      if (m.same) say('Done. The result matches the tested disc exactly. Save it, then unzip it and keep the .bin and .cue together.', 'good');
+      else say('Finished, but the result is different from the tested disc, so it may not work properly. A different browser may help. You can still save it.', 'bad');
+    } else { $('bar').value = m.value; say(m.text); }
+  };
+  w.postMessage({ rom, disc });
+});
+</script>
+</body>
+</html>

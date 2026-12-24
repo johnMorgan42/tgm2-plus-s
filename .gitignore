@@ -1,0 +1,8 @@
+build/
+__pycache__/
+*.zip
+*.bin
+*.BIN
+*.cue
+*.iso
+*.nv

@@ -4,6 +4,8 @@ Turn your own copy of the arcade game *Tetris: The Absolute - The Grand Master 2
 
 **[Open the disc creator](https://johnmorgan42.github.io/tgm2-plus-s/)**
 
+No Saturn? **[Download the Windows version](https://github.com/johnMorgan42/tgm2-plus-s/releases/tag/windows-v1)** and play your own copy on a PC.
+
 This is an unofficial fan project, made with AI help. It is not connected with or endorsed by the owners of Tetris, Arika, Psikyo or Sega.
 
 ## What you need

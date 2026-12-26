@@ -40,6 +40,18 @@ The arcade game itself, running on the Saturn: all its modes, doubles and versus
 - **Sound during the demo** is off, as on the arcade. The test menu can turn it on.
 - Everything is set up for NTSC. PAL consoles have not been tried.
 
+## Box art
+![Both boxes: the Japanese-style case and the taller USA-style one](box-art/both-boxes.png)
+
+Fan-made covers for a case of your own, marked as unofficial. They are not made, licensed or endorsed by the owners of Tetris, Arika or Sega.
+
+| | Picture | For printing, with 3 mm bleed |
+|---|---|---|
+| Japanese style, 120 x 120 mm | [PNG](box-art/saturn-cover-japan.png) | [PDF](box-art/saturn-cover-japan-print.pdf) |
+| USA style, 122 x 205 mm | [PNG](box-art/saturn-cover-usa.png) | [PDF](box-art/saturn-cover-usa-print.pdf) |
+
+Print the PDFs at 100% (actual size). [`box-art/parts`](box-art/parts) has the art without text, and the logo on a see-through background.
+
 ## What is and isn't in here
 There are no pictures, music or program code from the arcade game, and no Sega code. The page has this project's own Saturn code and a list of what to change in the arcade program: which addresses move, and 165 short replacements, 12 bytes at most. The program, pictures and sounds come from your ROM set.
 

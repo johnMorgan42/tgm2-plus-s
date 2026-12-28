@@ -44,18 +44,27 @@ static inline void cache_purge(void) { R8(0xFFFFFE92) = 0x10; R8(0xFFFFFE92) = 0
 static inline u16 timer(void) { u8 h = R8(0xFFFFFE12); return h << 8 | R8(0xFFFFFE13); }
 #define TIMER_FRAME 3503
 
+extern int cart_wrong;                          /* words that came back wrong in the test of the cartridge */
 extern int cart;                                /* game.c: there is a 4 MB cartridge */
 
 /* cd.c: functions that return int give 0 when they succeed */
 int cd_init(void);
 int cd_find(const char *name, u32 *fad, u32 *size);
 int cd_read(u32 fad, void *dst, u32 size);      /* waits until everything is there */
-struct job { u32 fad, sectors, dst, done, fresh, part; };     /* a file on its way to memory. done: sectors that are there, part: most to copy per refresh */
+int cd_load(const char *name, void *dst, u32 room);     /* a whole file, by name, checked against SUMS.BIN and read again if need be */
+u32 cd_sum(const char *name);                   /* what a file's sectors should add up to, or 0; only while loading */
+int cd_sums(void);                              /* reads the sums; call it before cd_load */
+void stage(const char *what);                   /* game.c: names the step on the loading screen */
+extern u32 bup_library[], bup_work[];
+/* a file on its way to memory. done: sectors that are there, part: most to copy per refresh, sum: of all longwords there */
+struct job { u32 fad, sectors, dst, done, fresh, part, sum; };
 static inline void job_set(struct job *j, u32 fad, u32 size, u32 dst)
 {
-    j->fad = fad; j->sectors = (size + 2047) / 2048; j->dst = dst; j->done = 0; j->fresh = 1; j->part = 4;
+    j->fad = fad; j->sectors = (size + 2047) / 2048; j->dst = dst; j->done = 0; j->fresh = 1; j->part = 4; j->sum = 0;
 }
 static inline int job_left(const struct job *j) { return j->done < j->sectors; }
+int  cd_busy(void);
+extern u32 cd_again;
 void cd_step(struct job *j);                    /* once per refresh, with the most urgent unfinished job, or 0 */
 
 /* sound.c */
@@ -103,7 +112,8 @@ char *num(char *b, int width, u32 v);
 /* background.c */
 extern u32 bg_wanted;                           /* picture << 8 | frame, or BG_NONE */
 extern int bg_dim[2][4];                        /* two blends over the background: colour r, g, b, share of it (0-256) */
-extern int bg_loads;
+extern int bg_loads, bg_bad, bg_cart;
+u32 bg_fixed(int half);                         /* words of video memory that had to be written again, bank A or B */
 #define BG_NONE 0xFFFFFFFF
 int  bg_init(void);                             /* finds the files */
 void bg_commit(void);                           /* at the start of the vertical blank */
@@ -116,8 +126,8 @@ void slave_main(void);
 void video_init(void);
 int  sprites_init(void);
 struct job *items_job(void);                    /* the item animations, until they are in the cartridge */
-void sprites_commit(void);
+int  sprites_commit(void);                      /* nonzero: sprites_translate and sprites_draw may follow */
 void sprites_translate(void);
-void sprites_draw(int again);
+void sprites_draw(void);
 extern u32 spr_count, spr_missing, spr_loaded, spr_late, spr_missed;   /* the last: tile number of the last one missing */
 #endif

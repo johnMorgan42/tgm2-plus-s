@@ -16,7 +16,10 @@ struct stat { u32 total, blocks, block, free, free_blocks, files; };
 struct file { u32 magic; u16 version, sum; u8 nv[256]; };
 #define MAGIC 0x54474D32                        /* TGM2 */
 
-static u32 library[0x4000 / 4], work[0x2000 / 4];
+u32 bup_library[0x4000 / 4];                     /* until save_load, the disc reader's buffer (cd.c) */
+u32 bup_work[0x2000 / 4];                       /* until save_load, the sums of the files (cd.c) */
+#define library bup_library
+#define work bup_work
 static struct file saved;                       /* what is in backup memory */
 static char name[12] = "TGM2PLUS_01";
 static int ready;

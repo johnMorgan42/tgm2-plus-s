@@ -41,7 +41,7 @@ $(B)/c/%.o: src/%.c src/hw.h
 	@mkdir -p $(@D)
 	$(CROSS)gcc $(CFLAGS) $(EXTRA) -c $< -o $@
 # these run rarely or do little, so small counts more than fast
-$(B)/c/text.o $(B)/c/save.o $(B)/c/game.o: override EXTRA += -Os
+$(B)/c/text.o $(B)/c/save.o $(B)/c/game.o $(B)/c/cd.o $(B)/c/pads.o: override EXTRA += -Os
 # the program for the disc, and the kit: how to make it out of the arcade one
 $(B)/MAIN.BIN: $(B)/saturn.elf
 	$(CROSS)objcopy -O binary -j .saturn_entry -j .game_code -j .linktab -j .saturn_text -j .game_data $< $@

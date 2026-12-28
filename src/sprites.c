@@ -40,6 +40,7 @@ static struct piece *P2;
 static const u8 *D2;
 static u32 NS, NP;
 static struct job items;
+static u32 items_sum, items_at, items_tried, items_should;     /* added up so far, and how far */
 #define SPR(k)   ((k) < NS ? &S[k] : &S2[(k) - NS])
 #define PIECE(i) ((i) < NP ? &P[i] : &P2[(i) - NP])
 #define HASH 4096
@@ -63,9 +64,14 @@ void video_init(void)
     VDP2(0x0E) = 0x1300;                /* 2048 colours, both VRAM banks split */
     for (u32 a = 0; a < 0x80000; a += 4) R32(VRAM + a) = 0;
     for (u32 a = 0; a < 0x1000; a += 2) R16(CRAM + a) = 0;
-    /* VRAM access timing: slot 4 reads NBG0 cells in every bank. The last bank also holds both maps and the font. */
-    for (int b = 0; b < 3; b++) { VDP2(0x10 + b * 4) = 0xEEEE; VDP2(0x12 + b * 4) = 0x4EEE; }
-    VDP2(0x1C) = 0x01EE; VDP2(0x1E) = 0x45EE;
+    /* Who may read the video memory in each of the eight steps of a cycle: E the processor, F nobody, 0/1 maps, 4/5 cells.
+     * A step for the processor has to be one in both halves of bank A or B, and the step before its first one has to be
+     * free in both (VDP2 manual, 3.3). A real console shows stripes and wrong cells otherwise; emulators do not.
+     * test/cycles.py checks these numbers. */
+    VDP2(0x10) = 0xEEEE; VDP2(0x12) = 0x4FEE;           /* A0, A1: NBG0 cells */
+    VDP2(0x14) = 0xEEEE; VDP2(0x16) = 0x4FEE;
+    VDP2(0x18) = 0xFFFE; VDP2(0x1A) = 0x4FFE;           /* B0: NBG0 cells */
+    VDP2(0x1C) = 0x01FE; VDP2(0x1E) = 0x45FE;           /* B1: NBG0 cells, both maps, the font */
     VDP2(0x30) = 0x0000;                /* NBG0: 2-word names */
     VDP2(0x32) = 0x80EF;                /* NBG1: 1-word names, cells at the font */
     VDP2(0x40) = VDP2(0x42) = (0x78000 / 0x4000) * 0x0101;
@@ -84,7 +90,7 @@ void video_init(void)
     R16(CRAM + 2047 * 2) = 0x0421;
 
     VDP1(0x00) = 0;                     /* one field per picture, 16 bits per dot */
-    VDP1(0x02) = 0;                     /* swap at every refresh */
+    VDP1(0x02) = 0;                     /* swap and erase at every refresh, until sprites_commit takes over */
     VDP1(0x04) = 0;                     /* draw when told */
     VDP1(0x06) = 0;                     /* erase to 'nothing' */
     VDP1(0x08) = 0;
@@ -234,7 +240,19 @@ struct job *items_job(void)
 {
     if (S2 || !items.sectors) return 0;
     if (job_left(&items)) return &items;
-    cache_purge();
+    /* add up what lies in the cartridge, 16 KB per refresh; a wrong tile list could upset everything that draws */
+    if (items_at < items.sectors * 2048) {
+        const u32 *p = (const u32 *)(CART_ITEM + items_at);
+        if (!items_at) cache_purge();
+        for (u32 n = 0; n < 16384 && items_at < items.sectors * 2048; n += 2048, items_at += 2048)
+            for (int i = 0; i < 128; i++, p += 4) items_sum += p[0] + p[1] + p[2] + p[3];
+        return 0;
+    }
+    if (items_sum != items_should) {            /* read it again, twice at most; then play without */
+        items_sum = items_at = 0; items.done = 0; items.sum = 0; items.fresh = 1;
+        if (++items_tried == 3) items.sectors = 0;
+        return 0;
+    }
     const struct file *f = (const struct file *)CART_ITEM;
     items.sectors = 0;
     if (f->magic != 0x53505231 || NP + f->pieces > 2048 || NS + f->sprites > HASH / 2) return 0;
@@ -262,16 +280,23 @@ int sprites_init(void)
         int r = cd_find("ITEM.BIN", &fad, &size);
         if (r) return r;
         if (size > CART_SONG - CART_ITEM) return -34;
-        job_set(&items, fad, size, (u32)UNCACHED(CART_ITEM)); items.part = 2;
+        job_set(&items, fad, size, (u32)UNCACHED(CART_ITEM)); items.part = 2; items_should = cd_sum("ITEM.BIN");
     }
     return 0;
 }
 
-/* ---- at the start of the vertical blank: show what the last refresh prepared ---- */
-void sprites_commit(void)
+/* ---- at the start of the vertical blank: show the last picture, but only once it is finished. Until then the one
+ * before stays on screen: the frame buffers swap when told, and every list clears its buffer itself. Returns nonzero when
+ * the sprite chip can take a new list. ---- */
+static int issued, waited;                      /* a list was started and its picture is not on screen yet; refreshes it took */
+int sprites_commit(void)
 {
+    static int begun;
     now++;
-    if (!(VDP1(0x10) & 2)) spr_late++;          /* the last list was not finished in time */
+    if (!issued && begun) return 1;
+    if (issued && !(VDP1(0x10) & 2) && ++waited < 10) { spr_late++; return 0; }
+    begun = 1; issued = waited = 0;
+    VDP1(0x02) = 3;                             /* swap at the end of this blank */
     for (int k = 0; k < 3; k++) if (deep[k].dirty) {
         vu32 *o = (vu32 *)(CRAM + (DEEP0 + k * 256) * 2); const u32 *s = (const u32 *)deep[k].c;
         for (int i = 0; i < 128; i++) *o++ = *s++;
@@ -280,6 +305,7 @@ void sprites_commit(void)
     vu16 *b = (vu16 *)(VRAM + 0x7F000);
     if (b[0] != backdrop[0] || b[120] != backdrop[120] || b[239] != backdrop[239])
         for (int y = 0; y < 240; y++) b[y] = backdrop[y];
+    return 1;
 }
 
 static u32 cmd_at;                              /* where the next command goes */
@@ -333,6 +359,9 @@ void sprites_translate(void)
     CMD(0, 0x00090000); CMD(4, 0); CMD(8, 0); CMD(12, 0); CMD(16, 0); CMD(20, XY(319, 239)); CMD(24, 0); CMD(28, 0);
     cmd_at += 32;
     CMD(0, 0x000A0000); CMD(4, 0); CMD(8, 0); CMD(12, 0); cmd_at += 32;
+    /* clears the frame buffer */
+    CMD(0, 0x00040000); CMD(4, 0x00C00000); CMD(8, 0); CMD(12, 0); CMD(16, XY(319, 0)); CMD(20, XY(319, 239)); CMD(24, XY(0, 239)); CMD(28, 0);
+    cmd_at += 32;
 
     const u16 *w = (const u16 *)(HW_SPRITES + 0x3800 / 4);
     for (int i = 0; i < 0x400 && !(solid && post_pri >= 7); i++, w++) {
@@ -401,13 +430,14 @@ done:
     CMD(0, 0x80000000);
 }
 
-/* start drawing: only after the display has begun, because the two frame buffers swap at the end of the blank */
-void sprites_draw(int again)
+/* start drawing. The frame buffers swap one line after the mark for the vertical blank goes away, and a list that is
+ * started before that is cut off. The swap also clears 'finished' (bit 1); if it should not, wait about three lines. */
+void sprites_draw(void)
 {
-    if (again) bank ^= 1;                       /* the previous list once more */
     R16(VRAM1 + 2) = LIST(bank) / 8;
     R16(VRAM1) = 0x5000;                        /* go straight to the list */
     for (u16 t = timer(); (VDP2(4) & 8) && (u16)(timer() - t) < TIMER_FRAME / 8; ) ;
+    for (u16 t = timer(); (u16)(timer() - t) < 14 || ((VDP1(0x10) & 2) && (u16)(timer() - t) < 42); ) ;
     VDP1(0x04) = 1;
-    bank ^= 1;
+    bank ^= 1; issued = 1;
 }

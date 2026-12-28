@@ -40,6 +40,13 @@ function startArea(boot, size) {
   [0x9108, 0xE010, 0x2100, 0xE001, 0x2100, 0xD103, 0x412B, 0x0009, 0, 0, 0xFE92].forEach((v, i) => put16(o, 0xE80 + 2 * i, v)); put32(o, 0xE98, LOAD);     // empty the processor's cache, go to LOAD
   return o;
 }
+/* SUMS.BIN, with which the game checks what it reads: name and sum of the longwords of all sectors, for each file (63 at most, sorted by name).
+   The last longword is the sum of those before it. */
+function sumsFile(files) {
+  const o = new Uint8Array(1024), sum = b => { let s = 0; for (let i = 0; i < b.length; i += 4) s = s + (b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]) | 0; return s; };     // a missing byte counts as 0
+  if (files.length > 63) throw new Error('too many files');
+  [...files].sort(([a], [b]) => a < b ? -1 : 1).forEach(([name, b], i) => { o.set(ascii(name), 16 * i); put32(o, 16 * i + 12, sum(b)); }); put32(o, 1020, sum(o)); return o;
+}
 /* files = [[name, bytes]...]; the console runs the first one, so its name must sort first */
 function makeImage(boot, files) {
   const up = n => Math.ceil(n / 2048), both = (o, at, v) => { for (let i = 0; i < 4; i++) { o[at + i] = v >>> 8 * i; o[at + 7 - i] = v >>> 8 * i; } }, both2 = (o, at, v) => { o[at] = o[at + 3] = v; o[at + 1] = o[at + 2] = v >> 8; };
@@ -67,4 +74,4 @@ function rawSectors(d) {
   }
   return o;
 }
-if (typeof module !== 'undefined') module.exports = { RAW, findBootCode, makeImage, rawSectors };
+if (typeof module !== 'undefined') module.exports = { RAW, findBootCode, sumsFile, makeImage, rawSectors };

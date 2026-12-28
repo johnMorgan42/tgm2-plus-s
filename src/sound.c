@@ -320,8 +320,8 @@ int sound_init(void)
     for (int c = 0; c < 32; c++) for (int i = 0; i < 0x18; i += 2) SLOT(c, i) = i == 0x0A ? 0x1F : i == 0x0C ? 0xFF : 0;
     SLOT(0, 0) = 0x1000;
     for (int i = 0; i < RINGS; i++) ring[i].voice = -1;
-    if ((r = cd_find("SNDDIR.BIN", &fad, &size)) || (r = cd_read(fad, UNCACHED(dir), size))) return r;
-    if ((r = cd_find("SND.BIN", &fad, &size)) || (r = cd_read(fad, (void *)SRAM, size))) return r;
+    if ((r = cd_load("SNDDIR.BIN", UNCACHED(dir), (sizeof dir + 2047) & ~2047))) return r;
+    if ((r = cd_find("SND.BIN", &fad, &size)) || (r = cd_load("SND.BIN", (void *)SRAM, 0x80000))) return r;
     song_at = (size + 3) & ~3;
     for (int i = 0; i < 8; i++) {
         name[3] = '0' + i;
@@ -334,7 +334,7 @@ int sound_init(void)
         size = (size + 2047) & ~2047;
         u32 at = packed[i].at ? packed[i].at : packed[i].end - size;
         if (at + size > packed[i].end || (!packed[i].at && at < (u32)__bss_end)) return -33;
-        if ((r = cd_read(fad, UNCACHED(at), size))) return r;
+        if ((r = cd_load(packed[i].name, UNCACHED(at), size))) return r;
     }
     cache_purge();
     song_in = song_loading = song_now = -1; tail = snd_head;

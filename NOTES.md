@@ -165,6 +165,60 @@ Stage 6c, after the Saturn recording was heard to be higher than MAME's: the clo
 comparisons with it before 6c could not show it. Pitch against MAME's own recording, menu and doubles music (`test/sound/pitch.py`):
 2.90 semitones too high before, 0.00 after. All eight songs and the effects were compared again with the corrected reference.
 
+Stage 7, after stripes and a grid of wrong cells over everything on a real Japanese Saturn with a SAROO:
+- The VDP2 access timing (registers 10-1E, `video_init`) let the processor in at steps where the other half of a memory bank was being read for
+  the picture, and right after such a step. The VDP2 manual (3.3) forbids both. Emulators and the MiSTer do not show it. The same fault and
+  the same cure as in the OutRunners port, which then ran well on that console. `test/cycles.py` checks the numbers: 6 faults before, 0 now.
+- The cartridge timing (SCU B0, B8) is no longer 'restored' from a read when there is no cartridge, and the stand-ins for the arcade's sound and
+  control ports are cleared at start-up. Neither was seen to go wrong.
+- Tested in Mednafen with and without a 4 MB cartridge: start-up, title, a coin, a normal game to its end. Not yet on a real Saturn.
+- A new toolchain rebuilt the stage 6c disc byte for byte, so nothing else differs between the two.
+
+Stage 8, after the same console ran stage 7: no more stripes, but a flashing start-up screen, wrong blocks in the backgrounds, an unsteady
+picture in play, and once a black screen after idling on the title:
+- Sprites: a list was started at the very end of the vertical blank, before the frame buffers swap, so its drawing could be cut off, and
+  unfinished pictures were shown. The buffers now swap only when told, once a picture is finished; every list clears its own buffer.
+- Disc: when one read was given up for another, a sector of the old file could arrive in front of the new one, and the whole file was
+  shifted by 2 KB. For a background that means wrong blocks, or a garbage header with which the second processor cleared work RAM: a crash to
+  black, reproduced in Ymir on the title without a cartridge. Now the drive is paused before its buffer is emptied, the first sector of each
+  group is checked by its address, and a background is only used when its checksum is right. Whether this is what happened on the console is
+  not proven.
+- Video memory: what goes to bank B, and the cells that are always there, are read back and repaired. That single writes were lost there is a guess from the
+  photos.
+- A save waits until the disc is idle (15 seconds at most).
+- Counters (Z) moved down a row, and there is a fifth: FIXED A and B, words repaired in each bank; MISS, refreshes that came too late;
+  REREAD, disc reads repeated.
+- Tested in Ymir (main branch, December 2026): 12 runs of 7,000 to 9,000 refreshes with random buttons or none, with and without cartridge,
+  and one with every 400th write to bank B dropped (3,384 repaired). With the pause taken out, the address check alone caught the stray
+  sector. Mednafen: a normal game to its end, with and without cartridge. Pause, and a save that survives a restart. Not yet on a real Saturn.
+
+Stage 8 on the same console did not get past LOADING, where stage 7 did. The cause is not known: both emulators start it. Stage 9:
+- Back to what stage 7 did up to the start of the game: the access timing of video memory (`video_init`) and the place of the backup library's
+  work area, now next to the library again. Stage 8's other changes, which only act once the game runs, stay.
+- SUMS.BIN (made by `creator/disc.js`) holds the sum of every file. `cd_load` compares, stops the drive and reads again, up to five times. A read
+  without data for four seconds is given up and tried again.
+- The loading screen names its step, says READ AGAIN, and ends with ERROR and a number when nothing helps: 14 no data, 40 a file
+  damaged, 41 the list of sums damaged.
+- B held while loading skips the saved data, and nothing is saved then: a way in if the backup memory is what stops it.
+- Tested in Ymir: one wrong bit in a file is read again and the game starts; wrong bits every time end in ERROR 40; a play command that is
+  ignored (the 1st, 3rd, 9th, 12th or 30th) is made up for. Four long runs with random buttons, and games in Mednafen with and without cartridge.
+  Not yet on a real Saturn.
+
+Stage 9 on the same console started and reached the mode menu, then square gaps spread over the background, it scrambled, and the game crashed.
+Stage 10:
+- The cartridge timing (SCU B0) was Sega's 23301FF0. The SAROO's own source (`Firm_Saturn/game_patch.c`) takes exactly that write out of the
+  cartridge games it patches, some with the note 'need change to 34403440', and runs with 38803880 itself. `cart_find` now sets 38803880.
+  That this was the fault on the console is likely, not proven.
+- Ymir with a cartridge that gives wrong words now and then, at random: stage 9 ends in a black screen; stage 10 shows square gaps at worst, and
+  plays on. So: 1 MB of the cartridge is tested at start-up; every background and the item pictures are added up as they lie in memory;
+  the second processor takes its sizes from a checked copy in work RAM; after three bad reads in a row, or 20 frames that needed repairs, the
+  backgrounds come from the disc into work RAM, as without a cartridge.
+- Held from power-on: B leaves the saved data alone, C the cartridge.
+- Counters (Z), sixth line: CART 0 none or not used, 1 no longer used for backgrounds, 2 in use; WRONG, words that failed the test.
+- Tested: Ymir with good and bad cartridge and without, long runs with random buttons; games in Mednafen with and without. On the real Saturn with the SAROO: "works great" (28 December).
+
 The disc creator, against the stage 6c disc: the program, sprites and all sound files come out byte for byte the same. The backgrounds are converted in a new
 way, 0.3 to 1.2 dB closer to the arcade's colours, in about 30 seconds instead of 10 minutes. The start-up area is new too: Sega's part comes from the user's
 disc and the rest is written here. A stand-in start-up ROM ran it in Ymir and Mednafen, from just behind Sega's part.
+Since stage 10 the page makes that version: its program is byte for byte the tested one, and only the backgrounds, their sums and the start-up area differ.
+That disc ran in Ymir and Mednafen with and without a cartridge.

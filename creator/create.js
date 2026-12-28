@@ -10,6 +10,7 @@ async function createDisc(romFiles, discFiles, kit, progress = () => {}, extra =
   progress(.2, 'Converting the sprites'); Object.assign(made, makeSprites(roms));
   for (let i = 0; i < 14; i++) { progress(.25 + .7 * i / 14, `Converting picture ${i + 1} of 14`); Object.assign(made, makePicture(roms, i)); }
   progress(.95, 'Writing the disc'); Object.assign(made, extra); const first = new Uint8Array(Math.max(0x20000, Math.ceil(main.length / 2048) * 2048)); first.set(main);
+  made['SUMS.BIN'] = sumsFile([['0TGM2.BIN', first], ...Object.entries(made)]);
   const files = [['0TGM2.BIN', first], ...Object.entries(made).sort(([a], [b]) => a < b ? -1 : 1)], image = rawSectors(makeImage(boot, files));
   return { image, crc: crc32(image), files };
 }

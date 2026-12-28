@@ -38,6 +38,7 @@ The arcade game itself, running on the Saturn: all its modes, doubles and versus
 - **4 MB RAM cartridge (optional):** gives the full 32-frame backgrounds, the item animations, and backgrounds that change at once. Without it backgrounds have 16 frames and take one to two seconds to change, and items work but their animations are not drawn.
 - **Speed:** the arcade runs at 61.7 frames a second and the Saturn at about 60. In the test menu, under Game Setting, set 'Speed' to 'Arcade' to make up the difference.
 - **Sound during the demo** is off, as on the arcade. The test menu can turn it on.
+- **If it doesn't start properly:** hold B from power-on until the game appears to leave the saved data alone (nothing is saved then), or C to play without the RAM cartridge.
 - Everything is set up for NTSC. PAL consoles have not been tried.
 
 ## Box art
@@ -56,7 +57,7 @@ Print the PDFs at 100% (actual size). [`box-art/parts`](box-art/parts) has the a
 There are no pictures, music or program code from the arcade game, and no Sega code. The page has this project's own Saturn code and a list of what to change in the arcade program: which addresses move, and 165 short replacements, 12 bytes at most. The program, pictures and sounds come from your ROM set.
 
 ## Tested on
-Earlier builds were played on a MiSTer and in the Ymir emulator. Discs from this page were started and played in Ymir and Mednafen, with and without the cartridge, but without a console BIOS. On the MiSTer there is an occasional slight crackle in the sound. It has not been tested on a real Saturn.
+This version of the game was played on a real Japanese Saturn with a SAROO and its 4 MB RAM cartridge. Discs from this page have the same program, with backgrounds and a start-up part made in a slightly different way. They were started and played in Ymir and Mednafen, with and without the cartridge, but without a console BIOS. Earlier builds were played on a MiSTer, with an occasional slight crackle in the sound.
 
 ## Building it yourself
 Needs `make`, `gcc`, Python 3, Node 22 or later, and the `sh-elf` compiler (`tools/build-toolchain.sh` builds it on Ubuntu 24.04).
